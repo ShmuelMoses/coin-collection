@@ -17,7 +17,7 @@ export const MULTI_CURRENCY_CONFIG_FILENAME = 'multi_country_currencies';
 
 // Single source of truth for the version: written into the login screen at
 // startup, and shown in the info panel behind the sidebar's "!" button.
-export const APP_VERSION = '2.36';
+export const APP_VERSION = '2.37';
 
 // How long boot waits for Google before giving up and offering offline mode.
 // One mutable object so the cadence is in a single visible place, and so the
@@ -32,7 +32,7 @@ export const BOOT_TIMEOUTS = {
     googleReady: 12000,       // whole setup, including the Drive discovery load
 };
 
-// Leaflet styles its layers from JavaScript, so these have to exist as JS
+// The globe is painted from JavaScript, so these have to exist as JS
 // values - but they are READ FROM the :root custom properties rather than
 // written out a second time. Two hand-maintained copies of the palette is
 // how the stray non-theme colours found in the v2.01 audit got in; with one
@@ -53,18 +53,3 @@ export const MAP_BG_COLOR = cssVar('--map-bg');
 export const styleFor = (shown, isOwned) => shown
     ? { fillColor: isOwned ? OWNED_COLOR : NONE_COLOR, fillOpacity: 0.65 }
     : { fillColor: MUTED_COLOR, fillOpacity: 0.18 };
-
-// The countries colour in one after another, in a sweep across the map. These
-// are the LONGEST the whole sweep may take - a big collection uses all of it, a
-// small one finishes sooner (see REVEAL_MAX_STEP_MS).
-export const REVEAL_MS = 3200;     // initial load / Reset view
-export const TRANSITION_MS = 1900; // switching the colour-mode or item-type button
-
-// One country's own fade, from muted to its colour. Short, so each country
-// arrives as an event rather than drifting in.
-export const COUNTRY_FADE_MS = 550;
-
-// The longest gap between one country starting and the next. Without a cap, a
-// collection with four countries would spread those four across the whole
-// window and crawl; with it, the sweep is only as long as it needs to be.
-export const REVEAL_MAX_STEP_MS = 80;

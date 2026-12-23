@@ -4,16 +4,13 @@
 // needs to know whether a country passes the current filter, and the controls
 // that change the filter need to repaint the map. Putting the filter STATE
 // here (rather than in either of those modules) lets both import from it and
-// neither import the other. It replaces the window._passesFilters /
-// window._applyFilters / window._refreshLabels2D globals the single-file
-// version used for exactly this purpose.
+// neither import the other.
 
 export const state = {
     cvCountries: [],        // raw [{code, images:[{id,name}]}] for the open collection
     cvCountryMap: {},       // merged: {code: {own:[images], historical:{histCode:[images]}}}
     collectionData: {},     // {code: {count, name}} - only countries with items
     currentCollectionId: null,
-    countryLayers: {},      // code -> [Leaflet layers]
     countryNameLookup: {},  // code -> English name, for every country on the map
     colorMode: 'both',      // 'owned' | 'none' | 'both'
     // Which kind of item the whole view is about: 'both' | 'banknote' | 'coin'.
@@ -28,24 +25,14 @@ export const state = {
     // for the colouring, and at world zoom the small countries are too small
     // to show a picture.
     noteFills: false,
-    currentView: 'map',     // 'map' | 'globe' | 'list'; opens on the globe where there is one
+    currentView: 'globe',   // 'globe' | 'list'
     searchQuery: '',
     // Countries whose name label is pinned on because they were clicked.
     clickedLabelCodes: new Set(),
-    // Countries whose label is currently pinned, so the map only rebinds the
-    // tooltips that actually changed.
-    labelShownCodes: new Set(),
     // Drive folders that produced no country on the map - a typo, or a
     // three-letter code the map does not use. Reported in the info panel,
     // because until now such a folder was simply, silently, absent.
     unmappedFolders: [],
-    // Countries currently painted as coloured rather than muted.
-    shownCodes: new Set(),
-    // Countries currently painted with the OWNED colour. Tracked alongside
-    // shownCodes because switching between banknotes and coins changes which
-    // colour a country should be without changing whether it is shown at all -
-    // and a repaint that only looks at shownCodes would miss exactly that.
-    ownedCodes: new Set(),
     // Set just before a programmatic history.back(), so the popstate handler
     // knows that navigation was already dealt with. Without it, closing the
     // modal pops TWO screens: closeModal hides the modal and calls
@@ -72,15 +59,11 @@ export function resetCollectionState() {
     state.cvCountries = [];
     state.cvCountryMap = {};
     state.collectionData = {};
-    state.countryLayers = {};
     state.countryNameLookup = {};
     state.colorMode = 'both';
-    state.currentView = 'map';
+    state.currentView = 'globe';
     state.searchQuery = '';
     state.clickedLabelCodes = new Set();
-    state.labelShownCodes = new Set();
-    state.shownCodes = new Set();
-    state.ownedCodes = new Set();
     state.unmappedFolders = [];
     state.itemType = 'both';
     state.noteFills = false;

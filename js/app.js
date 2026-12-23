@@ -2,7 +2,7 @@
 // control wiring.
 
 import {
-    API_KEY, APP_VERSION, TRANSITION_MS, BOOT_TIMEOUTS
+    API_KEY, APP_VERSION, BOOT_TIMEOUTS
 } from './config.js';
 import {
     initAuth, promptSignIn, trySilentSignIn, clearToken, getAccessToken, isAuthReady,
@@ -28,10 +28,7 @@ import {
     initModal, closeModal, isModalOpen, setModalCollectionName, setNoteFillsRefresher
 } from './modal.js';
 import { renderList } from './list.js';
-import {
-    initMap, destroyMap, applyFilters, fitFrameToViewport,
-    focusOnMatches, invalidateMapSize, refreshNoteFills
-} from './map.js';
+import { loadCountryNames, applyFilters, releaseFaces } from './map.js';
 import {
     globeSupported, showGlobe, destroyGlobe, resetGlobe, refreshGlobe, focusGlobeOn
 } from './globe-view.js';
@@ -564,7 +561,7 @@ function reportSignedOut() {
     }
 
     destroyGlobe();
-    destroyMap();
+    releaseFaces();
     releaseModalObjectUrls();
     document.getElementById('modal').style.display = 'none';
     document.getElementById('modal-backdrop').style.display = 'none';
@@ -884,7 +881,7 @@ async function showCollectionView(col, countries, opts) {
     // reloads it from Drive): tear the old map down first, and take no extra
     // history entry - the user did not navigate anywhere.
     const inPlace = !!(opts && opts.inPlace);
-    if (inPlace) { destroyGlobe(); destroyMap(); releaseModalObjectUrls(); }
+    if (inPlace) { destroyGlobe(); releaseFaces(); releaseModalObjectUrls(); }
 
     currentCollection = col;
     state.currentCollectionId = col.id;
@@ -899,23 +896,23 @@ async function showCollectionView(col, countries, opts) {
     document.getElementById('collection-view').style.display = 'flex';
     document.getElementById('cv-title').textContent = col.name;
 
-    if (!inPlace && drawsGlobe()) state.currentView = 'globe';
+    if (!inPlace) state.currentView = drawsGlobe() ? 'globe' : 'list';
     renderViewToggle();
     renderItemTypeButton();
     renderPhotoMapButton();
     updateConnectionUi();
-    await initMap({ namesOnly: drawsGlobe() });
-    await openGlobe(true);
+    await loadCountryNames();
+    await openGlobe();
     noteUnmappedFolders();
-    renderList(); // after initMap, so countryNameLookup is populated
+    renderList(); // after the names, which it lists
     if (!inPlace) history.pushState({ screen: 'collection' }, '');
 }
 
-// Which folders produced nothing. Only answerable once the map is built,
-// because "on the map" means "has an entry in countryLayers".
+// Which folders produced nothing. Only answerable once the names
+// are loaded, because "on the map" means "is one of those countries".
 function noteUnmappedFolders() {
     state.unmappedFolders = findUnmappedFolders(
-        state.cvCountries, new Set(Object.keys(state.countryLayers)));
+        state.cvCountries, new Set(Object.keys(state.countryNameLookup)));
     if (state.unmappedFolders.length) {
         console.warn('[folders] not represented on the map:',
             state.unmappedFolders.map(u => u.folder).join(', '));
@@ -924,7 +921,7 @@ function noteUnmappedFolders() {
 
 function goBackToCollections(fromPopstate) {
     destroyGlobe();
-    destroyMap();
+    releaseFaces();
     releaseModalObjectUrls();
     resetCollectionState();
     currentCollection = null;
@@ -953,7 +950,6 @@ window.addEventListener('popstate', () => {
 });
 
 // ---------- collection-view controls ----------
-const MAP_ICON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>';
 const GLOBE_ICON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></svg>';
 const LIST_ICON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>';
 
@@ -1013,7 +1009,7 @@ function renderPhotoMapButton() {
     const btn = document.getElementById('photo-map-btn');
     if (!btn) return;
     btn.classList.toggle('active', !!state.noteFills);
-    setTip(btn, state.noteFills ? 'Map: your photos' : 'Map: colours');
+    setTip(btn, state.noteFills ? 'Globe: your photos' : 'Globe: colours');
 }
 
 // ---------- how the Drive folder is meant to look ----------
@@ -1032,7 +1028,7 @@ const FOLDER_HELP = [
     '',
     '•  THE CASE OF THAT NAME SAYS WHAT IS INSIDE.',
     '   ALL CAPS (ISR) = banknotes.  all lowercase (isr) = coins.',
-    '   Both are the same country on the map; the button in the toolbar chooses',
+    '   Both are the same country on the globe; the button in the toolbar chooses',
     '   which of them you are looking at. A name that is neither - "Isr" - is',
     '   counted as neither, and its photos show in every mode.',
     '',
@@ -1067,10 +1063,10 @@ async function showFolderHelp() {
 // from the letter the user can actually see printed on the key.
 const SHORTCUTS = [
     { key: 'i', code: 'KeyI',  id: 'info-btn',        label: 'Collection info' },
-    { key: 'v', code: 'KeyV',  id: 'view-toggle-btn', label: 'Globe / map / list view' },
+    { key: 'v', code: 'KeyV',  id: 'view-toggle-btn', label: 'Globe / list view' },
     { key: 'c', code: 'KeyC',  id: 'color-mode-btn',  label: 'Colouring: have / none / both' },
     { key: 't', code: 'KeyT',  id: 'item-type-btn',   label: 'Type: banknotes / coins / both' },
-    { key: 'p', code: 'KeyP',  id: 'photo-map-btn',   label: 'Map: colours / your photos' },
+    { key: 'p', code: 'KeyP',  id: 'photo-map-btn',   label: 'Globe: colours / your photos' },
     { key: 'r', code: 'KeyR',  id: 'reset-btn',       label: 'Reset the view' },
     { key: 'b', code: 'KeyB',  id: 'back-btn',        label: 'Back to My Collections' },
     { key: '/', code: 'Slash', id: null,              label: 'Jump to the search box',
@@ -1186,63 +1182,42 @@ function resetView() {
     renderPhotoMapButton();
     rebuildCollectionData();
     renderList();
-    applyFilters({ animate: true });
-    fitFrameToViewport();
+    applyFilters();
     resetGlobe();
 }
 
-// ---------- globe, map, list ----------
-// One button goes round all three. globe.js draws the first two; a device that
-// cannot run it gets the Leaflet map, and never hears about a globe.
+// ---------- globe and list ----------
+// A device that cannot run the globe gets the list alone, with no button.
 let globeFailed = false;
 const drawsGlobe = () => globeSupported() && !globeFailed;
-const VIEWS = {
-    globe: { icon: GLOBE_ICON_SVG, tip: 'Switch to Globe view' },
-    map: { icon: MAP_ICON_SVG, tip: 'Switch to Map view' },
-    list: { icon: LIST_ICON_SVG, tip: 'Switch to List view' },
-};
-function nextView() {
-    if (state.currentView === 'globe') return 'map';
-    if (state.currentView === 'map') return 'list';
-    return drawsGlobe() ? 'globe' : 'map';
-}
 
-async function openGlobe(instant) {
-    if (!drawsGlobe() || state.currentView === 'list') return;
+async function openGlobe() {
+    if (!drawsGlobe() || state.currentView !== 'globe') return;
     try {
-        await showGlobe(instant);
+        await showGlobe();
     } catch (err) {
         console.warn('The globe could not be drawn:', err);
         globeFailed = true;
         destroyGlobe();
-        state.currentView = 'map';
+        state.currentView = 'list';
         renderViewToggle();
-        await initMap();
-        alertDialog('This device could not draw the globe, so only the flat map is shown.', 'Globe');
+        alertDialog('This device could not draw the globe, so the collection is shown as a list.', 'Globe');
     }
-}
-
-function focusView(matched) {
-    if (drawsGlobe()) focusGlobeOn(matched);
-    else focusOnMatches(matched);
 }
 
 function renderViewToggle() {
     const btn = document.getElementById('view-toggle-btn');
     const listView = document.getElementById('list-view');
     const showList = state.currentView === 'list';
-    const drawn = drawsGlobe();
-    document.getElementById('map').style.display = !drawn && !showList ? 'block' : 'none';
-    // Left in place under the list, which fades in and out over it.
-    document.getElementById('globe-view').style.display = drawn ? 'block' : 'none';
+    // The globe is left in place under the list, which fades in and out over it.
+    document.getElementById('globe-view').style.display = drawsGlobe() ? 'block' : 'none';
     listView.style.display = showList ? 'block' : 'none';
     listView.classList.toggle('shown', showList);
+    btn.style.display = drawsGlobe() ? '' : 'none';
     // The icon shows where the button will take you NEXT, not the mode you are
     // already in.
-    const next = VIEWS[nextView()];
-    btn.innerHTML = next.icon;
-    setTip(btn, next.tip);
-    if (!drawn && !showList) { invalidateMapSize(); refreshNoteFills(); }
+    btn.innerHTML = showList ? GLOBE_ICON_SVG : LIST_ICON_SVG;
+    setTip(btn, showList ? 'Switch to Globe view' : 'Switch to List view');
 }
 
 const COLOR_MODES = [
@@ -1264,10 +1239,10 @@ function initControls() {
     const searchGhost = document.getElementById('search-ghost');
 
     document.getElementById('view-toggle-btn').onclick = () => {
-        const fromList = state.currentView === 'list';
-        state.currentView = nextView();
+        if (!drawsGlobe()) return;      // V still works when the button is hidden
+        state.currentView = state.currentView === 'globe' ? 'list' : 'globe';
         renderViewToggle();
-        openGlobe(fromList);
+        openGlobe();
     };
 
     document.getElementById('back-btn').onclick = () => goBackToCollections(false);
@@ -1287,7 +1262,7 @@ function initControls() {
         // the map both read collectionData.
         rebuildCollectionData();
         renderList();
-        applyFilters({ animate: true, durationMs: TRANSITION_MS });
+        applyFilters();
     };
 
     document.getElementById('photo-map-btn').onclick = () => {
@@ -1296,7 +1271,7 @@ function initControls() {
         // Through applyFilters, not straight to refreshNoteFills: the switch
         // also changes what the countries WITHOUT a photo are painted, and
         // that change should fade like every other one.
-        applyFilters({ animate: true, durationMs: TRANSITION_MS });
+        applyFilters();
     };
 
     function updateGhostSuggestion() {
@@ -1318,7 +1293,7 @@ function initControls() {
         clearTimeout(searchDebounce);
         searchDebounce = setTimeout(() => {
             const matched = applyFilters();
-            if (searchBox.value.trim() !== '' && matched.length === 1) focusView(matched);
+            if (searchBox.value.trim() !== '' && matched.length === 1) focusGlobeOn(matched);
         }, 120);
     };
     searchBox.onkeydown = e => {
@@ -1328,10 +1303,10 @@ function initControls() {
             searchBox.value = searchGhost.value;
             searchGhost.value = '';
             state.searchQuery = searchBox.value;
-            focusView(applyFilters());
+            focusGlobeOn(applyFilters());
         } else if (e.key === 'Enter') {
             state.searchQuery = searchBox.value;
-            focusView(applyFilters());
+            focusGlobeOn(applyFilters());
         }
     };
 
@@ -1339,7 +1314,7 @@ function initControls() {
         const idx = COLOR_MODES.findIndex(m => m.key === state.colorMode);
         state.colorMode = COLOR_MODES[(idx + 1) % COLOR_MODES.length].key;
         renderColorModeButton();
-        applyFilters({ animate: true, durationMs: TRANSITION_MS });
+        applyFilters();
     };
     renderColorModeButton();
 
@@ -1470,7 +1445,7 @@ function renderUnmappedFolders() {
     const head = document.createElement('div');
     head.className = 'unmapped-head';
     head.textContent = `${list.length} folder${list.length === 1 ? '' : 's'} in Drive ` +
-        `${list.length === 1 ? 'is' : 'are'} not shown on the map:`;
+        `${list.length === 1 ? 'is' : 'are'} not shown on the globe:`;
     box.appendChild(head);
 
     list.slice(0, 12).forEach(u => {
@@ -1486,7 +1461,7 @@ function renderUnmappedFolders() {
         const photos = `${u.count} photo${u.count === 1 ? '' : 's'}`;
         detail.textContent = u.suggestion
             ? ` — ${photos} — did you mean ${nameForSuggestion(u)}?`
-            : ` — ${photos} — not a country code the map knows`;
+            : ` — ${photos} — not a country code the app knows`;
         row.appendChild(detail);
         box.appendChild(row);
     });
@@ -1731,7 +1706,7 @@ if ('serviceWorker' in navigator) {
 // The country window changes which photo a country wears; the map is what
 // draws it. map.js already imports the modal, so the refresh is handed over
 // here rather than imported back the other way.
-setNoteFillsRefresher(() => { refreshNoteFills(); refreshGlobe(); });
+setNoteFillsRefresher(refreshGlobe);
 
 initModal();
 initControls();

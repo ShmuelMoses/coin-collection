@@ -126,7 +126,7 @@ function renderImageGroup(images) {
         if (getCountryBackgroundId(currentModalCode) === img.id) {
             const badge = document.createElement('span');
             badge.className = 'map-photo-badge';
-            badge.title = 'Shown on the map';
+            badge.title = 'Shown on the globe';
             badge.textContent = '\u25C6';
             wrapper.appendChild(badge);
         }
@@ -511,7 +511,7 @@ function refreshBackgroundButton(fileId) {
     const btn = document.getElementById('set-background-btn');
     if (!btn) return;
     const chosen = getCountryBackgroundId(currentModalCode) === fileId;
-    btn.textContent = chosen ? 'Remove from the map' : 'Show this one on the map';
+    btn.textContent = chosen ? 'Remove from the globe' : 'Show this one on the globe';
     btn.classList.toggle('is-chosen', chosen);
     // It writes to Drive, like every other change to a country's layout.
     btn.classList.toggle('offline-disabled', !!state.offline);

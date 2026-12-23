@@ -1,15 +1,15 @@
-// The globe and the flat map as views of the open collection: the filters, the
-// colours, the photos, the names, and what a tap does. globe.js knows only how
-// to draw the world; everything about the collection is here.
+// The globe as the view of the open collection: the filters, the colours, the
+// photos, the names, and what a tap does. globe.js knows only how to draw the
+// world; everything about the collection is here.
 
-import { MAP_BG_COLOR, BORDER_COLOR, FRAME_COLOR, FRAME_LIGHT_COLOR, styleFor } from './config.js';
+import { MAP_BG_COLOR, BORDER_COLOR, FRAME_COLOR, styleFor } from './config.js';
 import { state, matchesQuery, isOwned, passesFilters } from './state.js';
-import { getCodeForFeature, getGlobeFeatures, LON_MIN, COMPASS_BOUNDS } from './geo.js';
+import { getCodeForFeature, getGlobeFeatures, LON_MIN } from './geo.js';
 import { canonicalCode } from './countries.js';
 import { openModal } from './modal.js';
 import { getCountryBackgroundId } from './layouts.js';
 import {
-    hasNoteFill, isPainted, setFilterListener, COMPASS_ROSE_SVG,
+    hasNoteFill, isPainted, setFilterListener,
     loadImage, noteFaceUrl, sharpNoteFaceUrl
 } from './map.js';
 import { createGlobe } from './globe.js';
@@ -19,7 +19,6 @@ const nameOf = code => state.countryNameLookup[code] || code;
 
 let globe = null;
 let labelLayer = null;
-let compass = null;
 let lastPaint = '';      // what the globe is painted with, to skip a repaint of nothing
 let generation = 0;      // a photo that arrives after the globe is gone is dropped
 let hovered = null;
@@ -130,20 +129,8 @@ function refreshLabels() {
     placeLabels();
 }
 
-// Printed on the flat map, so it moves and grows with it.
-const COMPASS_PX = 220;
-function placeCompass() {
-    const [[y0, x0], [y1, x1]] = COMPASS_BOUNDS;
-    const at = globe.onPlane((x0 + x1) / 2, (y0 + y1) / 2);
-    compass.style.display = at.opacity ? '' : 'none';
-    if (!at.opacity) return;
-    compass.style.opacity = 0.6 * at.opacity;
-    compass.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-50%, -50%) scale(${(at.scale * (x1 - x0) / COMPASS_PX).toFixed(4)})`;
-}
-
 function placeLabels() {
     if (!globe) return;
-    if (compass) placeCompass();
     labels.forEach((el, code) => {
         const at = globe.anchor(code);
         el.style.visibility = at ? '' : 'hidden';
@@ -152,8 +139,8 @@ function placeLabels() {
 }
 
 // ---------- the view ----------
-// Same as a click on the flat map: a country with something in it opens, any
-// other shows its name until it is pressed again.
+// A country with something in it opens; any other shows its name until it is
+// pressed again.
 function pick(code) {
     if (!code) return;
     if (isOwned(code)) { openModal(code); return; }
@@ -163,12 +150,11 @@ function pick(code) {
 }
 
 // Built the first time it is wanted, so someone who never opens it pays nothing.
-// Throws when the device cannot draw it. Draws whichever of the two
-// state.currentView names; `instant` when it is not on screen to be watched.
-export async function showGlobe(instant) {
-    // Before the flat map is built there are no names or owners to draw.
+// Throws when the device cannot draw it.
+export async function showGlobe() {
+    // Before the countries are loaded there are no names or owners to draw.
     if (!Object.keys(state.countryNameLookup).length) return;
-    if (globe) { globe.setFlat(state.currentView === 'map', instant); refresh(); return; }
+    if (globe) { refresh(); return; }
 
     const mine = generation;
     const features = await getGlobeFeatures();
@@ -180,17 +166,12 @@ export async function showGlobe(instant) {
     globe = createGlobe(boxEl(), {
         features, west: LON_MIN, styleOf,
         codeOf: f => f.properties['name'] === 'Antarctica' ? null : canonicalCode(getCodeForFeature(f)),
-        colors: { ocean: MAP_BG_COLOR, border: BORDER_COLOR, grid: FRAME_COLOR, light: FRAME_LIGHT_COLOR },
+        colors: { ocean: MAP_BG_COLOR, border: BORDER_COLOR, grid: FRAME_COLOR },
         onPick: pick,
         onHover: code => { hovered = code; refreshLabels(); },
         onMove: placeLabels,
         onLargeImages: sharpen,
     });
-    globe.setFlat(state.currentView === 'map', true);
-    compass = document.createElement('div');
-    compass.className = 'globe-compass';
-    compass.innerHTML = COMPASS_ROSE_SVG;
-    labelLayer.appendChild(compass);
     boxEl().appendChild(labelLayer);
     setFilterListener(refresh);
     refresh();
@@ -212,6 +193,6 @@ export function destroyGlobe() {
     photos.clear();
     labels.clear();
     hovered = null;
-    if (labelLayer) { labelLayer.remove(); labelLayer = null; compass = null; }
+    if (labelLayer) { labelLayer.remove(); labelLayer = null; }
     if (globe) { globe.destroy(); globe = null; }
 }

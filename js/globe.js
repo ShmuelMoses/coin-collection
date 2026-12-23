@@ -1,4 +1,4 @@
-// The world as a globe AND as a flat map, in plain WebGL2 with no library.
+// The world as a globe, in plain WebGL2 with no library.
 //
 // There is no 3D model here at all. The map is painted ONCE onto a flat
 // canvas, and a very small shader works out, for each pixel of the screen,
@@ -12,19 +12,8 @@
 // part being looked at, at the screen's own resolution, so borders stay sharp
 // however far in you are.
 //
-// The flat map is the same two images read through the other projection: Equal
-// Earth, with the frame around it. That is why it moves as easily as the globe,
-// why nothing is ever missing at the edge while it is dragged, and why one can
-// turn into the other with the same place in the middle.
-//
 // Nothing runs while nothing moves: a frame is drawn only when it is asked
 // for, so a hidden or resting globe costs nothing.
-
-import {
-    project, unproject, UNPROJECT_GLSL, CENTRAL_MERIDIAN,
-    FRAME_X_MIN, FRAME_X_MAX, FRAME_Y_MIN, FRAME_Y_MAX, FRAME_LAT_MIN, FRAME_LAT_MAX,
-    FRAME_BAND_THICKNESS, FRAME_STRIPE_LEN
-} from './geo.js';
 
 const RAD = Math.PI / 180;
 const BASE_WIDTH = 4096;
@@ -37,37 +26,23 @@ const MIN_LANDMASS_SHARE = 0.004; // smaller than this of a country: no picture 
 const MIN_IMAGE_PX = 12;
 const LARGE_IMAGE_PX = 330;   // the thumbnails' own size
 const FINGER_PX = 16;         // how near a tiny island a tap has to land
-const TURN_MS = 650;          // globe <-> flat map
 const FADE_MS = 380;          // one colouring into the next
-const FRAME_MARGIN = 10;      // px of air around the flat map's frame
-
-// How big a degree is on the flat map, in its own units. Equal Earth keeps
-// areas true everywhere, so one number does for the whole map.
-const DEG_X = (project(CENTRAL_MERIDIAN + 1, 0)[0] - project(CENTRAL_MERIDIAN, 0)[0]);
-const DEG_Y = project(CENTRAL_MERIDIAN, 1)[1] - project(CENTRAL_MERIDIAN, 0)[1];
-const PER_DEG = Math.sqrt(DEG_X * DEG_Y);
-const FRAME_W = FRAME_X_MAX - FRAME_X_MIN, FRAME_H = FRAME_Y_MAX - FRAME_Y_MIN;
-const FRAME_MID_X = (FRAME_X_MIN + FRAME_X_MAX) / 2, FRAME_MID_Y = (FRAME_Y_MIN + FRAME_Y_MAX) / 2;
 
 const HOME = { lon: 24, lat: 28, zoom: 1 };
 
 const VERT = `#version 300 es
 in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`;
 
-const num = v => { const s = v.toFixed(6); return v < 0 ? `(${s})` : s; };
 const FRAG = `#version 300 es
 precision highp float;
 uniform vec2 uMid; uniform float uR; uniform vec2 uLat; uniform float uLon;
 uniform sampler2D uBase; uniform sampler2D uDetail; uniform sampler2D uBefore;
 uniform float uWest;      // longitude of the base image's left edge
 uniform vec4 uBox;        // detail image: west, south, width, height (radians)
-uniform float uHasDetail; uniform vec3 uRim; uniform vec3 uLight; uniform vec3 uOcean;
-uniform float uFlat;      // 0 is the globe, 1 the flat map, between is on the way
-uniform vec3 uPlane;      // flat map: the point in the middle, device px per unit
+uniform float uHasDetail; uniform vec3 uRim;
 uniform float uFade;      // how far the new colours have replaced the old picture
 out vec4 outColor;
 const float PI = 3.14159265358979;
-${UNPROJECT_GLSL}
 
 vec3 world(float lat, float lon) {
     float u = (lon - uWest) / (2. * PI);
@@ -99,38 +74,8 @@ vec4 globe() {
     return vec4(c * cover, cover);
 }
 
-// 1 on a line this many pixels away, fading to 0 beside it.
-float ruled(float away) { return 1. - smoothstep(.4, 1.4, abs(away)); }
-
-vec4 flatMap() {
-    vec2 p = uPlane.xy + (gl_FragCoord.xy - uMid) / uPlane.z;
-    vec2 at = unproject(p);
-    vec3 c = world(clamp(at.y, -PI / 2., PI / 2.), at.x + ${num(CENTRAL_MERIDIAN * RAD)});
-    // Off the end of the world, and south of where this map stops, is only sea.
-    float edge = (PI - abs(at.x)) / max(fwidth(at.x), 1e-6);
-    float on = clamp(edge + .5, 0., 1.) * step(at.y, 8.) * step(${num(FRAME_LAT_MIN * RAD)}, at.y);
-    c = mix(uOcean, c, on);
-
-    const vec2 lo = vec2(${num(FRAME_X_MIN)}, ${num(FRAME_Y_MIN)}), hi = vec2(${num(FRAME_X_MAX)}, ${num(FRAME_Y_MAX)});
-    vec2 in2 = min(p - lo, hi - p);              // units in from the nearest sides
-    float outer = min(in2.x, in2.y), inner = outer - ${num(FRAME_BAND_THICKNESS)};
-    if (outer > -4. / uPlane.z && inner < 4. / uPlane.z) {
-        bool side = in2.x < ${num(FRAME_BAND_THICKNESS)};
-        float len = side ? ${num(FRAME_H / Math.max(4, Math.round(FRAME_H / FRAME_STRIPE_LEN)))} : ${num(FRAME_W / Math.max(4, Math.round(FRAME_W / FRAME_STRIPE_LEN)))};
-        float n = (side ? p.y - lo.y : p.x - lo.x) / len;
-        vec3 band = mod(floor(n), 2.) < .5 ? mix(uOcean, uRim, .85) : uLight;
-        band = mix(band, uRim, .8 * ruled((n - floor(n + .5)) * len * uPlane.z));
-        float within = clamp(outer * uPlane.z + .5, 0., 1.) * clamp(.5 - inner * uPlane.z, 0., 1.);
-        c = mix(c, band, within);
-        c = mix(c, uRim, .8 * max(ruled(outer * uPlane.z), ruled(inner * uPlane.z)));
-    }
-    return vec4(c, 1.);
-}
-
 void main() {
-    if (uFlat <= 0.) outColor = globe();
-    else if (uFlat >= 1.) outColor = flatMap();
-    else outColor = mix(globe(), flatMap(), uFlat);
+    outColor = globe();
     if (uFade < 1.) outColor = mix(texelFetch(uBefore, ivec2(gl_FragCoord.xy), 0), outColor, uFade);
 }`;
 
@@ -204,7 +149,7 @@ function inRings(rings, lon, lat) {
 //               over each of the country's landmasses, cropped by its coast
 //   onLargeImages(codes)   countries now showing their image drawn big
 //   onHover(code | null)   mouse only
-//   colors      { ocean, border, grid, light }; light is the frame's pale stripe
+//   colors      { ocean, border, grid }
 //   onPick(code | null), onMove(), onFrame(ms between frames while moving)
 export function createGlobe(container, options) {
     const { features, codeOf, styleOf, colors } = options;
@@ -225,31 +170,9 @@ export function createGlobe(container, options) {
     const calm = matchMedia('(prefers-reduced-motion: reduce)');
     const view = { ...HOME };
     let w = 0, h = 0, dpr = 1, fitR = 1;
-    // The flat map's own view: the point in the middle, and CSS px per unit.
-    const plane = { x: FRAME_MID_X, y: FRAME_MID_Y, s: 0 };
-    let isFlat = false, flatness = 0, turning = 0;   // flatness runs 0..1 while turning
-    let cameFrom = null;                             // see setFlat
     let program, loc, baseTex, detailTex, beforeTex, detailBox = null, fadeFrom = 0;
     let frame = 0, moving = null, detailTimer = 0, lastFrameAt = 0, dead = false;
     const radius = () => fitR * view.zoom;       // CSS px
-
-    // The same size of country, on either: zoom on the globe <-> scale on the map.
-    const scaleAt = zoom => zoom * fitR * RAD / PER_DEG;
-    const wholeMap = () => Math.min((w - 2 * FRAME_MARGIN) / FRAME_W, (h - 2 * FRAME_MARGIN) / FRAME_H);
-    const pxPerDeg = () => isFlat ? plane.s * PER_DEG : radius() * RAD;
-    const zoomNow = () => pxPerDeg() / (fitR * RAD);
-
-    // What is on screen this instant. Halfway between the two, both are drawn
-    // at one common size around one common place, so the land under the middle
-    // of the screen stays put while the picture changes.
-    function shown() {
-        const f = flatness;
-        if (f === 0) return { r: radius(), x: 0, y: 0, s: 1 };
-        if (f === 1) return { r: 1, ...plane };
-        const size = Math.exp(Math.log(radius() * RAD) * (1 - f) + Math.log(plane.s * PER_DEG) * f);
-        const [x, y] = project(view.lon, view.lat);
-        return { r: size / RAD, s: size / PER_DEG, x: x + (plane.x - x) * f, y: y + (plane.y - y) * f };
-    }
 
     // ---------- painting the two images ----------
     function piecePath(p) {
@@ -262,8 +185,7 @@ export function createGlobe(container, options) {
         return p.path;
     }
 
-    // Each landmass wears its own copy of the picture, sized to itself, as on
-    // the flat map. The canvas is in degrees, where everything far north is
+    // Each landmass wears its own copy of the picture, sized to itself. The canvas is in degrees, where everything far north is
     // stretched sideways, so the picture is stretched by the same amount and
     // comes out in its true shape once it is on the globe.
     function paintImage(ctx, c, image, place, sx, sy, seen) {
@@ -383,7 +305,6 @@ export function createGlobe(container, options) {
     function paintDetail() {
         detailBox = null;
         if (dead || gl.isContextLost() || !w) return;
-        if (isFlat) { paintFlatDetail(); return; }
         const reach = Math.min(90, Math.asin(Math.min(1, Math.hypot(w, h) / 2 / radius())) / RAD);
         // Out at the edge of the disc the land is seen side on and needs no
         // extra sharpness, so a far-out view stops short of it.
@@ -398,37 +319,7 @@ export function createGlobe(container, options) {
         const ch = Math.round(clamp((north - south) * perDeg, 64, limit));
         const sx = cw / (2 * lonReach), sy = ch / (north - south);
         if (sx <= BASE_WIDTH / 360 && sy <= BASE_WIDTH / 360) { requestDraw(); return; }
-        paintPatch([view.lon - lonReach, south, view.lon + lonReach, north], cw, ch);
-    }
-
-    // The flat map's patch reaches past the screen on every side, so a short
-    // drag shows land that is already sharp.
-    function paintFlatDetail() {
-        const box = [Infinity, Infinity, -Infinity, -Infinity], n = 12, over = 0.3;
-        for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
-            const at = unproject(
-                plane.x + (i / n - 0.5) * (1 + 2 * over) * w / plane.s,
-                plane.y + (j / n - 0.5) * (1 + 2 * over) * h / plane.s);
-            if (!at) continue;
-            box[0] = Math.min(box[0], at.lon); box[1] = Math.min(box[1], at.lat);
-            box[2] = Math.max(box[2], at.lon); box[3] = Math.max(box[3], at.lat);
-        }
-        // Off the edge of the world nothing is sampled; take it to the edge.
-        if (!(box[2] > box[0] && box[3] > box[1])) { requestDraw(); return; }
-        const pad = Math.max(box[2] - box[0], box[3] - box[1]) / n;
-        box[0] = Math.max(west, box[0] - pad); box[2] = Math.min(west + 360, box[2] + pad);
-        box[1] = Math.max(FRAME_LAT_MIN - 1, box[1] - pad); box[3] = Math.min(FRAME_LAT_MAX + 5, box[3] + pad);
-        const nearest = box[1] > 0 ? box[1] : box[3] < 0 ? -box[3] : 0;   // the widest parallel in it
-        const wide = project(west + 360, nearest)[0] / 180;
-        const limit = Math.min(DETAIL_MAX, gl.getParameter(gl.MAX_TEXTURE_SIZE));
-        const cw = Math.round(clamp((box[2] - box[0]) * plane.s * dpr * wide, 64, limit));
-        const ch = Math.round(clamp((box[3] - box[1]) * plane.s * dpr * DEG_Y, 64, limit));
-        if (cw / (box[2] - box[0]) <= BASE_WIDTH / 360 && ch / (box[3] - box[1]) <= BASE_WIDTH / 360) { requestDraw(); return; }
-        paintPatch(box, cw, ch);
-    }
-
-    function paintPatch(box, cw, ch) {
-        const sx = cw / (box[2] - box[0]), sy = ch / (box[3] - box[1]);
+        const box = [view.lon - lonReach, south, view.lon + lonReach, north];
         const c = makeCanvas(cw, ch);
         const large = paint(c.getContext('2d'), box, sx, sy, Math.max(1, dpr * 0.8));
         upload(detailTex, c, false);
@@ -454,15 +345,13 @@ export function createGlobe(container, options) {
         gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
         loc = {};
         ['uMid', 'uR', 'uLat', 'uLon', 'uBase', 'uDetail', 'uBefore', 'uWest', 'uBox', 'uHasDetail',
-            'uRim', 'uLight', 'uOcean', 'uFlat', 'uPlane', 'uFade']
+            'uRim', 'uFade']
             .forEach(n => { loc[n] = gl.getUniformLocation(program, n); });
         const probe = makeCanvas(1, 1).getContext('2d');
-        [['uRim', colors.grid], ['uLight', colors.light || colors.ocean], ['uOcean', colors.ocean]].forEach(([name, css]) => {
-            probe.fillStyle = css;
-            probe.fillRect(0, 0, 1, 1);
-            const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
-            gl.uniform3f(loc[name], r / 255, g / 255, b / 255);
-        });
+        probe.fillStyle = colors.grid;
+        probe.fillRect(0, 0, 1, 1);
+        const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
+        gl.uniform3f(loc.uRim, r / 255, g / 255, b / 255);
         gl.uniform1f(loc.uWest, west * RAD);
         gl.uniform1i(loc.uBase, 0);
         gl.uniform1i(loc.uDetail, 1);
@@ -487,14 +376,11 @@ export function createGlobe(container, options) {
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, detailTex);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, beforeTex);
         gl.activeTexture(gl.TEXTURE0);
-        const at = shown();
         const fade = fadeFrom ? clamp((now - fadeFrom) / FADE_MS, 0, 1) : 1;
         if (fade === 1) fadeFrom = 0; else requestDraw();
         gl.uniform1f(loc.uFade, fade);
-        gl.uniform1f(loc.uFlat, flatness);
-        gl.uniform3f(loc.uPlane, at.x, at.y, at.s * dpr);
         gl.uniform2f(loc.uMid, canvas.width / 2, canvas.height / 2);
-        gl.uniform1f(loc.uR, at.r * dpr);
+        gl.uniform1f(loc.uR, radius() * dpr);
         gl.uniform2f(loc.uLat, Math.sin(view.lat * RAD), Math.cos(view.lat * RAD));
         gl.uniform1f(loc.uLon, view.lon * RAD);
         gl.uniform1f(loc.uHasDetail, detailBox ? 1 : 0);
@@ -509,32 +395,19 @@ export function createGlobe(container, options) {
         view.lat = clamp(view.lat, -MAX_LAT, MAX_LAT);
         view.lon = wrapLon(view.lon);
         view.zoom = clamp(view.zoom, 0.7, MAX_ZOOM);
-        holdPlane();
         fadeFrom = 0;       // the old picture is of a place no longer in view
         requestDraw();
         scheduleDetail();
     }
 
-    // The flat map cannot be shrunk past its frame or dragged off the screen.
-    function holdPlane() {
-        plane.s = clamp(plane.s, wholeMap(), Math.max(wholeMap(), scaleAt(MAX_ZOOM)));
-        const hold = (v, lo, hi, half) => hi - lo <= 2 * half ? (lo + hi) / 2 : clamp(v, lo + half, hi - half);
-        const air = FRAME_MARGIN / plane.s;
-        plane.x = hold(plane.x, FRAME_X_MIN - air, FRAME_X_MAX + air, w / 2 / plane.s);
-        plane.y = hold(plane.y, FRAME_Y_MIN - air, FRAME_Y_MAX + air, h / 2 / plane.s);
-    }
-
     function resize() {
         const cw = container.clientWidth, ch = container.clientHeight;
         if (!cw || !ch) return;     // hidden: keep what we have
-        const whole = !w || plane.s <= wholeMap() * 1.001;
         w = cw; h = ch;
         dpr = Math.min(window.devicePixelRatio || 1, 2.5);
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
         fitR = Math.min(w, h) / 2 * 0.92;
-        if (whole) plane.s = 0;     // still the whole map, at the new size
-        holdPlane();
         fadeFrom = 0;
         cancelAnimationFrame(frame);
         draw();                     // now, or the cleared canvas flashes
@@ -543,7 +416,6 @@ export function createGlobe(container, options) {
 
     // ---------- where things are ----------
     function screenToWorld(x, y) {
-        if (isFlat) return unproject(plane.x + (x - w / 2) / plane.s, plane.y - (y - h / 2) / plane.s);
         const sx = (x - w / 2) / radius(), sy = (h / 2 - y) / radius();
         const r2 = sx * sx + sy * sy;
         if (r2 >= 1) return null;
@@ -553,22 +425,12 @@ export function createGlobe(container, options) {
             lon: wrapLon(view.lon + Math.atan2(sx, z * c - sy * s) / RAD),
         };
     }
-    function planeToScreen(x, y, at) { return { x: w / 2 + (x - at.x) * at.s, y: h / 2 - (y - at.y) * at.s }; }
     function worldToScreen(lon, lat) {
-        const at = shown(), f = flatness;
-        const ball = f < 1 && onGlobe(lon, lat, at.r);
-        if (f === 0) return ball;
-        const flat = { ...planeToScreen(...project(lon, lat), at), visible: true };
-        if (f === 1) return flat;
-        if (!ball.visible) return { ...flat, visible: f > 0.5 };
-        return { x: ball.x + (flat.x - ball.x) * f, y: ball.y + (flat.y - ball.y) * f, visible: true };
-    }
-    function onGlobe(lon, lat, r) {
         const d = (lon - view.lon) * RAD, p = lat * RAD, p0 = view.lat * RAD;
         const z = Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(d);
         return {
-            x: w / 2 + r * Math.cos(p) * Math.sin(d),
-            y: h / 2 - r * (Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(d)),
+            x: w / 2 + radius() * Math.cos(p) * Math.sin(d),
+            y: h / 2 - radius() * (Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(d)),
             visible: z > 0.05,
         };
     }
@@ -594,8 +456,8 @@ export function createGlobe(container, options) {
         // Beside a speck of an island a fingertip covers more sea than island,
         // so the nearest one within reach is meant. On land that applies only
         // to a country too small to hit (Vatican, Monaco), and only close in.
-        if (best && zoomNow() < 10) return best.code;
-        const halfPx = p => Math.max(p.box[2] - p.box[0], p.box[3] - p.box[1]) / 2 * pxPerDeg();
+        if (best && view.zoom < 10) return best.code;
+        const halfPx = p => Math.max(p.box[2] - p.box[0], p.box[3] - p.box[1]) / 2 * RAD * radius();
         if (best && halfPx(best.shape) <= FINGER_PX) return best.code;   // hit the small one itself
         let near = FINGER_PX, code = best ? best.code : null;
         countries.forEach(c => {
@@ -630,85 +492,8 @@ export function createGlobe(container, options) {
         moving = requestAnimationFrame(step);
     }
 
-    // The same journey on the flat map.
-    function slideTo(target, ms = 900) {
-        stopMotion();
-        const from = { ...plane };
-        Object.assign(plane, target);
-        holdPlane();                 // where it can really end up
-        const to = { ...plane };
-        if (calm.matches) { moved(); return; }
-        Object.assign(plane, from);
-        const start = performance.now();
-        const step = now => {
-            const t = Math.min(1, Math.max(0, now - start) / ms), e = t * t * (3 - 2 * t);
-            plane.x = from.x + (to.x - from.x) * e;
-            plane.y = from.y + (to.y - from.y) * e;
-            plane.s = from.s * Math.pow(to.s / from.s, e);
-            moving = t < 1 ? requestAnimationFrame(step) : null;
-            moved();
-        };
-        moving = requestAnimationFrame(step);
-    }
-
-    // ---------- globe <-> flat map ----------
-    // The whole globe becomes the whole map, and a country looked at closely
-    // keeps its size; between the two, somewhere between. It only ever grows
-    // with the zoom, so it can be read backwards as well.
-    const CLOSE = 2.5;
-    function scaleFor(zoom) {
-        if (zoom >= CLOSE) return scaleAt(zoom);
-        const t = clamp(Math.log(Math.max(zoom, 1)) / Math.log(CLOSE), 0, 1);
-        return Math.exp(Math.log(wholeMap()) * (1 - t) + Math.log(Math.max(wholeMap(), scaleAt(CLOSE))) * t);
-    }
-    function zoomFor(scale) {
-        let lo = 1, hi = MAX_ZOOM;
-        for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (scaleFor(mid) < scale) lo = mid; else hi = mid; }
-        return lo < 1.001 ? 1 : lo;
-    }
-
-    function setFlat(next, instant) {
-        if (next === isFlat) return;
-        stopMotion();
-        const was = isFlat ? { ...plane } : { ...view };
-        const now = isFlat ? plane : view;
-        // Going back without having moved returns to exactly where you were:
-        // the whole map has no "middle country" to turn the globe to.
-        const back = cameFrom && Object.keys(cameFrom.arrived).every(k => Math.abs(cameFrom.arrived[k] - now[k]) < 1e-6);
-        if (next) {
-            const [x, y] = project(view.lon, view.lat);
-            Object.assign(plane, back ? cameFrom.left : { x, y, s: scaleFor(view.zoom) });
-        } else {
-            const at = unproject(plane.x, plane.y) || HOME;
-            Object.assign(view, back ? cameFrom.left : { lon: wrapLon(at.lon), lat: at.lat, zoom: zoomFor(plane.s) });
-        }
-        isFlat = next;
-        moved();
-        cameFrom = { left: was, arrived: next ? { ...plane } : { ...view } };
-
-        cancelAnimationFrame(turning);
-        const goal = next ? 1 : 0, start = flatness;
-        if (instant || calm.matches) { flatness = goal; requestDraw(); return; }
-        clearTimeout(detailTimer);       // painting now would hold up the turn
-        const began = performance.now(), ms = TURN_MS * Math.abs(goal - start);
-        const step = t => {
-            const k = ms ? clamp((t - began) / ms, 0, 1) : 1;
-            flatness = k === 1 ? goal : start + (goal - start) * k * k * (3 - 2 * k);
-            requestDraw();
-            if (k < 1) turning = requestAnimationFrame(step); else scheduleDetail();
-        };
-        turning = requestAnimationFrame(step);
-    }
-
     // Zooms about a point on the screen, which stays where it is.
     function zoomBy(factor, at) {
-        if (isFlat) {
-            const s = clamp(plane.s * factor, wholeMap(), Math.max(wholeMap(), scaleAt(MAX_ZOOM)));
-            plane.x += (at.x - w / 2) * (1 / plane.s - 1 / s);
-            plane.y -= (at.y - h / 2) * (1 / plane.s - 1 / s);
-            plane.s = s;
-            return;
-        }
         const before = screenToWorld(at.x, at.y);
         view.zoom = clamp(view.zoom * factor, 0.7, MAX_ZOOM);
         const after = before && screenToWorld(at.x, at.y);
@@ -719,7 +504,6 @@ export function createGlobe(container, options) {
     }
 
     function turn(dx, dy) {
-        if (isFlat) { plane.x -= dx / plane.s; plane.y += dy / plane.s; moved(); return; }
         const k = 1 / radius() / RAD;
         // Near a pole a degree of longitude is short, so it takes more of them
         // to follow the finger - up to a point, or it would spin like a top.
@@ -741,8 +525,6 @@ export function createGlobe(container, options) {
         };
         moving = requestAnimationFrame(step);
     }
-
-    const turningNow = () => flatness > 0 && flatness < 1;
 
     const pointers = new Map();
     let travelled = 0, pinch = 0, trail = [], multi = false, tapped = null;
@@ -859,7 +641,7 @@ export function createGlobe(container, options) {
         // The new colours fade in over a picture of the old ones.
         repaint(fade) {
             if (gl.isContextLost()) return;
-            const soft = fade && w && !turningNow() && !calm.matches;
+            const soft = fade && w && !calm.matches;
             if (soft) {
                 cancelAnimationFrame(frame);
                 draw();
@@ -873,9 +655,6 @@ export function createGlobe(container, options) {
             if (soft) fadeFrom = performance.now();
             requestDraw();
         },
-        setFlat,
-        // Where a point of the flat map is on screen, for what is drawn over it.
-        onPlane(x, y) { const at = shown(); return { ...planeToScreen(x, y, at), scale: at.s, opacity: flatness }; },
         // Only the sharp patch, for when a better picture arrived.
         repaintDetail() { scheduleDetail(); },
         // Fits several countries at once, as far as a globe can show them.
@@ -884,15 +663,6 @@ export function createGlobe(container, options) {
                 const { lon, lat } = c.pieces[0], k = Math.cos(lat * RAD);
                 return [k * Math.cos(lon * RAD), k * Math.sin(lon * RAD), Math.sin(lat * RAD)];
             });
-            if (isFlat) {
-                const pts = codes.map(c => byCode.get(c)).filter(Boolean).map(c => project(c.pieces[0].lon, c.pieces[0].lat));
-                if (!pts.length) return;
-                const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-                const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-                slideTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2,
-                    s: Math.min(w / ((x1 - x0) * 1.4 + 1), h / ((y1 - y0) * 1.4 + 1), scaleAt(6)) });
-                return;
-            }
             const sum = at.reduce((a, b) => a.map((v, i) => v + b[i]), [0, 0, 0]);
             const len = Math.hypot(...sum);
             if (len < 1e-6) return;
@@ -906,19 +676,9 @@ export function createGlobe(container, options) {
             if (!c) return;
             const p = c.pieces[0];
             const span = Math.max((p.box[2] - p.box[0]) * Math.cos(p.lat * RAD), p.box[3] - p.box[1], 0.6);
-            const zoom = clamp(55 / span, 1, 14);
-            if (isFlat) {
-                const [x, y] = project(p.lon, p.lat);
-                slideTo({ x, y, s: scaleAt(zoom) });
-            } else flyTo({ lon: p.lon, lat: p.lat, zoom });
+            flyTo({ lon: p.lon, lat: p.lat, zoom: clamp(55 / span, 1, 14) });
         },
-        // Both of them, so the one behind is not still off somewhere.
-        reset() {
-            cameFrom = null;
-            const whole = { x: FRAME_MID_X, y: FRAME_MID_Y, s: wholeMap() };
-            if (isFlat) { Object.assign(view, HOME); slideTo(whole); }
-            else { Object.assign(plane, whole); flyTo(HOME); }
-        },
+        reset() { flyTo(HOME); },
         // Where a country's label belongs, or null when it is round the back.
         anchor(code) {
             const c = byCode.get(code);
@@ -927,13 +687,12 @@ export function createGlobe(container, options) {
             return s.visible ? s : null;
         },
         countryAt,
-        view, plane,
+        view,
         destroy() {
             dead = true;
             stopMotion();
             clearTimeout(detailTimer);
             cancelAnimationFrame(frame);
-            cancelAnimationFrame(turning);
             watcher.disconnect();
             const lose = gl.getExtension('WEBGL_lose_context');
             if (lose) lose.loseContext();

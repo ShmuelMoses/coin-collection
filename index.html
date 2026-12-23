@@ -10,7 +10,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://apis.google.com https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/; img-src 'self' blob: data:; connect-src 'self' https://www.googleapis.com https://content.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com https://content.googleapis.com https://docs.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
     <!-- maximum-scale/user-scalable are deliberately NOT set: blocking pinch
          zoom document-wide also stops you magnifying a small banknote, and the
-         map does its own pinch handling anyway (see #map's touch-action). -->
+         map does its own pinch handling anyway (see touch-action in js/globe.js). -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>My Collections</title>
     <!-- App icon: the browser-tab favicon (Windows/desktop) and the Android
@@ -24,16 +24,6 @@
     <meta name="theme-color" content="#5a3d22">
     <script src="https://accounts.google.com/gsi/client" async defer></script>
     <script src="https://apis.google.com/js/api.js"></script>
-    <!-- Leaflet 1.9.4, served from this repo rather than a CDN. Loading it
-         from unpkg meant a CDN outage didn't degrade the app, it broke it
-         outright: L would be undefined and nothing rendered at all. These two
-         files sit next to index.html and must be committed with it.
-         (leaflet.css references images/layers.png and images/marker-icon.png,
-         which are NOT included - this app draws only polygons and tooltips,
-         uses no default markers, and hides the layers/zoom controls, so no
-         element ever matches those rules and the browser never requests them.) -->
-    <link rel="stylesheet" href="leaflet.css" />
-    <script src="leaflet.js"></script>
     <style>
         * { box-sizing: border-box; }
         /* Antique/parchment palette - the app's only theme now (the
@@ -50,7 +40,7 @@
             --border: rgba(59,42,26,0.25);
             --map-bg: #e3d5ae;
             --label-halo: rgba(236,226,200,0.95);
-            /* Map-layer colors. Leaflet needs these as JS values, and they are
+            /* Map colors. The globe needs these as JS values, and they are
                read from here at startup (see cssVar) rather than duplicated in
                the script - this block is the only place a color is defined. */
             --map-border: rgba(59,42,26,0.45);
@@ -103,7 +93,7 @@
         .collection-item:hover { border-color: var(--accent-owned); }
         #status { font-size: 13px; color: var(--text-dim); margin-top: 16px; }
 
-        /* ===== Collection view (map/list/search/modal) ===== */
+        /* ===== Collection view (globe/list/search/modal) ===== */
         /* The controls are a bar across the TOP at every width. On desktop they
            used to be a floating card over the map, which permanently covered a
            corner of it (and forced #list-view to carry a matching left padding
@@ -262,34 +252,15 @@
             font-size: 12px; color: var(--text-dim); margin-top: 14px; line-height: 1.5;
         }
         #cv-main.dimmed { filter: brightness(0.55); }
-        /* Leaflet handles its own pinch/drag gestures here, so the browser's
-           native page gestures are suppressed on the map only - rather than
-           document-wide via the viewport meta, which used to also block
-           pinch-zooming a photo. */
-        #map { height: 100%; width: 100%; background: var(--map-bg); touch-action: none; }
-        /* The globe and the flat map, both drawn by js/globe.js. #map is the
-           Leaflet one, used only where that cannot run. */
         #globe-view { position: absolute; inset: 0; overflow: hidden; background: var(--bg-solid); }
         .globe-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-        .globe-compass { position: absolute; top: 0; left: 0; width: 220px; height: 220px; color: var(--text); }
-        .globe-compass svg { display: block; opacity: 1; }
         .globe-label { position: absolute; top: 0; left: 0; white-space: nowrap; }
         /* Keyboard focus was previously invisible everywhere. */
         :focus-visible { outline: 2px solid var(--accent-owned); outline-offset: 2px; }
-        /* Decorative antique-map compass rose is added as a real Leaflet
-           SVG overlay layer anchored to lat/lng in initMap() (not a
-           fixed-pixel marker/divIcon), specifically so it scales with the
-           map instead of staying a constant screen size while zooming. */
-        .compass-rose-overlay { color: var(--text); opacity: 0.6; pointer-events: none; }
         .country-label {
             background: transparent; border: none; box-shadow: none; font-size: 11px; font-weight: bold;
             color: var(--text); text-shadow: 0 0 3px var(--label-halo), 0 0 3px var(--label-halo);
         }
-        .country-label::before { display: none; } /* hide Leaflet's default tooltip arrow/wedge */
-        .leaflet-container path:focus { outline: none; }
-        /* Zoom is available via scroll/pinch already - the +/- buttons are
-           redundant clutter, so they're hidden everywhere */
-        .leaflet-control-zoom { display: none !important; }
         #list-view {
             display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%;
             overflow-y: auto; padding: 20px; background: var(--bg-solid); z-index: 400;
@@ -395,9 +366,6 @@
             background: var(--bg-translucent); color: var(--accent-owned);
             border: 1px solid var(--accent-owned);
         }
-        /* The countries filled with a photo. The paths are decoration over the
-           canvas map, so nothing here may take a click. */
-        .note-fill { pointer-events: none; }
         #cache-modal-backdrop { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.4); z-index: 1500; }
         #cache-modal {
             display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -539,7 +507,7 @@
         <div class="app-version" id="login-version"></div>
     </div>
 
-    <!-- ===== Full collection view (map / list / search / modal) ===== -->
+    <!-- ===== Full collection view (globe / list / search / modal) ===== -->
     <div id="collection-view" style="display:none;">
         <div id="cv-sidebar">
             <h1 id="cv-title"></h1>
@@ -563,7 +531,7 @@
                         <span id="color-mode-label" style="display:none;"></span>
                     </button>
                     <button id="item-type-btn" class="icon-btn" data-tip="Showing: Banknotes and coins" aria-label="Showing: Banknotes and coins"></button>
-                    <button id="photo-map-btn" class="icon-btn" data-tip="Map: colours" aria-label="Map: colours">
+                    <button id="photo-map-btn" class="icon-btn" data-tip="Globe: colours" aria-label="Globe: colours">
                         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><polyline points="21 16 15.5 10.5 7 19"/></svg>
                     </button>
                     <button id="reset-btn" class="icon-btn" data-tip="Reset view" aria-label="Reset view">
@@ -582,7 +550,6 @@
             <button id="offline-banner-btn" type="button" style="display:none;">Sign in</button>
         </div>
         <div id="cv-main">
-            <div id="map"></div>
             <div id="globe-view" style="display:none;"></div>
             <div id="list-view"></div>
         </div>
@@ -624,7 +591,7 @@
         <div id="enlarge-overlay">
             <img id="enlarge-img" src="">
             <div id="enlarge-actions">
-                <button id="set-background-btn" type="button">Show this one on the map</button>
+                <button id="set-background-btn" type="button">Show this one on the globe</button>
             </div>
         </div>
         <!-- Drive's appData space is hidden from Drive's own UI by design

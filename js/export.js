@@ -303,7 +303,7 @@ export async function buildCollectionExport(collectionName, budgetBytes, onProgr
     // ---------- cover ----------
     // The same map the app draws, from the same boundaries and the same
     // projection, with the colours frozen in - the file is opened without this
-    // app, so it can carry no stylesheet of ours and no Leaflet.
+    // app, so it can carry no stylesheet of ours and no script.
     let coverMap = '';
     try {
         const owned = new Set(Object.keys(state.collectionData));

@@ -1,5 +1,5 @@
-// World-boundary loading, the Mercator maths the antique frame depends on, and
-// the frame/compass geometry itself.
+// World-boundary loading for the globe, and the flat map on the cover of an
+// exported file: its projection, its frame, and the drawing itself.
 
 import {
     FRAME_COLOR, FRAME_LIGHT_COLOR, MAP_BG_COLOR, MUTED_COLOR, BORDER_COLOR
@@ -63,7 +63,7 @@ export async function getGeoFeatures() {
     return cachedGeoJson.features.filter(featureFilter);
 }
 
-// The globe wants Antarctica as well: the flat map leaves it off to save room,
+// The globe wants Antarctica as well: the cover map leaves it off to save room,
 // but on a sphere a missing continent is just a hole.
 export async function getGlobeFeatures() {
     await getGeoFeatures();
@@ -72,7 +72,7 @@ export async function getGlobeFeatures() {
 }
 
 // ---------- Equal Earth ----------
-// The map is drawn on the Equal Earth projection (Savric, Patterson & Jenny,
+// The cover map is drawn on the Equal Earth projection (Savric, Patterson & Jenny,
 // 2018), which the UN General Assembly voted on 4 September 2026 to recommend
 // wherever the relative size of countries matters. That is exactly what this
 // map is for: it is a picture of which countries you have and which you do
@@ -80,14 +80,6 @@ export async function getGlobeFeatures() {
 // fourteenth of it - so Canada, Russia and Greenland dominated a picture that
 // is supposed to be about proportion.
 //
-// Every web map uses Mercator because square tiles have to line up. This one
-// draws its own polygons from countries.geojson and loads no tiles at all, so
-// that reason never applied here.
-//
-// The projection is applied ONCE, when the boundaries are loaded, and Leaflet
-// then runs on L.CRS.Simple over the resulting flat plane. The alternative -
-// a custom L.CRS - would need the inverse projection on every pan, and Equal
-// Earth has no closed-form inverse: it needs Newton iteration.
 const EE_A1 = 1.340264, EE_A2 = -0.081106, EE_A3 = 0.000893, EE_A4 = 0.003796;
 const EE_M = Math.sqrt(3) / 2;
 
@@ -124,40 +116,6 @@ export function project(lon, lat) {
     return [x * PROJ_SCALE, y * PROJ_SCALE];
 }
 
-// The way back: [x, y] in projected units -> { lon, lat }, or null off the edge
-// of the world. No closed form exists; five Newton steps are exact to a double.
-export function unproject(x, y) {
-    const py = y / PROJ_SCALE;
-    let th = py / EE_A1, slope = 1;
-    for (let i = 0; i < 6; i++) {
-        const t2 = th * th, t6 = t2 * t2 * t2;
-        slope = EE_A1 + 3 * EE_A2 * t2 + t6 * (7 * EE_A3 + 9 * EE_A4 * t2);
-        th -= (th * (EE_A1 + EE_A2 * t2 + t6 * (EE_A3 + EE_A4 * t2)) - py) / slope;
-    }
-    const sin = Math.sin(th) / EE_M;
-    if (Math.abs(sin) > 1) return null;
-    const lam = EE_M * (x / PROJ_SCALE) * slope / Math.cos(th);
-    if (Math.abs(lam) > Math.PI) return null;
-    return { lon: CENTRAL_MERIDIAN + lam * 180 / Math.PI, lat: Math.asin(sin) * 180 / Math.PI };
-}
-
-// The same step in GLSL, for the shader that draws the flat map: plane units in,
-// (longitude from the central meridian, latitude) out, in radians. A latitude
-// past the pole comes back as 9.
-export const UNPROJECT_GLSL = `
-vec2 unproject(vec2 p) {
-    p /= ${PROJ_SCALE.toFixed(7)};
-    float th = p.y / ${EE_A1.toFixed(6)}, slope = 1.;
-    for (int i = 0; i < 5; i++) {
-        float t2 = th * th, t6 = t2 * t2 * t2;
-        slope = ${EE_A1.toFixed(6)} + 3. * (${EE_A2.toFixed(6)}) * t2 + t6 * (7. * ${EE_A3.toFixed(6)} + 9. * ${EE_A4.toFixed(6)} * t2);
-        th -= (th * (${EE_A1.toFixed(6)} + (${EE_A2.toFixed(6)}) * t2 + t6 * (${EE_A3.toFixed(6)} + ${EE_A4.toFixed(6)} * t2)) - p.y) / slope;
-    }
-    float s = sin(th) / ${EE_M.toFixed(8)};
-    float lat = abs(s) > 1. ? 9. : asin(s);
-    return vec2(${EE_M.toFixed(8)} * p.x * slope / max(cos(th), 1e-4), lat);
-}`;
-
 // The half-width of the world at one latitude. Equal Earth is a lens, not a
 // rectangle: this is what the parallels are drawn across, and what leaves the
 // corners of the frame empty.
@@ -166,9 +124,7 @@ export function halfWidthAt(lat) {
 }
 
 // ---------- the projected boundaries ----------
-// Projected once and memoised. Leaflet reads GeoJSON as [lng, lat] and, under
-// CRS.Simple, uses those numbers as plain x / y - so the projected pair goes
-// straight into the same slots.
+// Projected once and memoised.
 let projectedCache = null;
 
 export async function getProjectedFeatures() {
@@ -202,9 +158,6 @@ export const FRAME_X_MIN = -FRAME_X_MAX;
 export const FRAME_Y_MAX = project(CENTRAL_MERIDIAN, FRAME_LAT_MAX)[1] + FRAME_PAD;
 export const FRAME_Y_MIN = project(CENTRAL_MERIDIAN, FRAME_LAT_MIN)[1] - FRAME_PAD;
 
-// Leaflet bounds are [[lat, lng]] = [[y, x]] under CRS.Simple.
-export const FRAME_BOUNDS = [[FRAME_Y_MIN, FRAME_X_MIN], [FRAME_Y_MAX, FRAME_X_MAX]];
-
 export const FRAME_BAND_THICKNESS = 3.4; // projected units
 export const FRAME_STRIPE_LEN = 12;
 export const GRID_STEP = 30;             // degrees, for both parallels and meridians
@@ -237,7 +190,7 @@ export function meridianLons() {
 }
 
 // A meridian is a CURVE here, so it is sampled rather than drawn as one
-// segment. Returns [[y, x], ...] ready for L.polyline under CRS.Simple.
+// segment. Returns [[y, x], ...] for a polyline.
 const MERIDIAN_SAMPLES = 32;
 export function meridianPath(lon) {
     const pts = [];
@@ -257,76 +210,9 @@ export function parallelPath(lat) {
     return [[y, -w], [y, w]];
 }
 
-// Compass rose: on a real grid intersection, in open South Pacific water.
-export const COMPASS_CENTER_LON = -120;
-export const COMPASS_CENTER_LAT = -30;
-export const COMPASS_HALF_SIZE = 13;
-const COMPASS_XY = project(COMPASS_CENTER_LON, COMPASS_CENTER_LAT);
-export const COMPASS_BOUNDS = [
-    [COMPASS_XY[1] - COMPASS_HALF_SIZE, COMPASS_XY[0] - COMPASS_HALF_SIZE],
-    [COMPASS_XY[1] + COMPASS_HALF_SIZE, COMPASS_XY[0] + COMPASS_HALF_SIZE]
-];
-
-// Builds the striped border + graticule as a Leaflet layerGroup, in projected
-// units. Rendered on its own SVG renderer rather than the shared canvas the
-// country polygons use, because SVG renders these hairlines more crisply and
-// ~50 elements is far too few for the canvas performance argument to apply.
-export function buildMapFrame() {
-    const frameRenderer = L.svg({ padding: 2 });
-    const group = L.layerGroup();
-    const lineStyle = { color: FRAME_COLOR, weight: 1, opacity: 0.8, interactive: false, fill: false, renderer: frameRenderer };
-    const gridStyle = { color: FRAME_COLOR, weight: 0.6, opacity: 0.4, interactive: false, fill: false, renderer: frameRenderer };
-
-    function stripe(y0, x0, y1, x1, dark) {
-        L.rectangle([[y0, x0], [y1, x1]], {
-            color: FRAME_COLOR, weight: 1, opacity: 0.8,
-            fillColor: dark ? FRAME_COLOR : FRAME_LIGHT_COLOR, fillOpacity: dark ? 0.85 : 1,
-            interactive: false, renderer: frameRenderer
-        }).addTo(group);
-    }
-
-    // Both directions are now plain projected units, so the stripes are evenly
-    // spaced without any correction - the whole reason the old code had to
-    // work in "projected space" was Mercator's stretching, which is gone.
-    const xSpan = FRAME_X_MAX - FRAME_X_MIN;
-    const nHoriz = Math.max(4, Math.round(xSpan / FRAME_STRIPE_LEN));
-    for (let i = 0; i < nHoriz; i++) {
-        const x0 = FRAME_X_MIN + (xSpan * i) / nHoriz;
-        const x1 = FRAME_X_MIN + (xSpan * (i + 1)) / nHoriz;
-        const dark = i % 2 === 0;
-        stripe(INNER_Y_MAX, x0, FRAME_Y_MAX, x1, dark);
-        stripe(FRAME_Y_MIN, x0, INNER_Y_MIN, x1, dark);
-    }
-    const ySpan = FRAME_Y_MAX - FRAME_Y_MIN;
-    const nVert = Math.max(4, Math.round(ySpan / FRAME_STRIPE_LEN));
-    for (let i = 0; i < nVert; i++) {
-        const y0 = FRAME_Y_MIN + (ySpan * i) / nVert;
-        const y1 = FRAME_Y_MIN + (ySpan * (i + 1)) / nVert;
-        const dark = i % 2 === 0;
-        stripe(y0, FRAME_X_MIN, y1, INNER_X_MIN, dark);
-        stripe(y0, INNER_X_MAX, y1, FRAME_X_MAX, dark);
-    }
-
-    // Thin rule separating the striped border from the map content
-    L.polyline([
-        [INNER_Y_MIN, INNER_X_MIN], [INNER_Y_MIN, INNER_X_MAX],
-        [INNER_Y_MAX, INNER_X_MAX], [INNER_Y_MAX, INNER_X_MIN],
-        [INNER_Y_MIN, INNER_X_MIN]
-    ], lineStyle).addTo(group);
-
-    // The graticule follows the projection: curved meridians, straight
-    // parallels that stop at the edge of the lens instead of running out into
-    // the empty corners.
-    meridianLons().forEach(lon => L.polyline(meridianPath(lon), gridStyle).addTo(group));
-    parallelLats().forEach(lat => L.polyline(parallelPath(lat), gridStyle).addTo(group));
-
-    return group;
-}
-
 // ---------- the map as a standalone SVG ----------
-// The exported file is opened without this app, so it cannot use Leaflet: the
-// cover map is drawn here from the same projected boundaries and the same
-// frame geometry, as plain SVG with the colours written in.
+// The exported file is opened without this app, so its cover map is plain SVG
+// with the colours written in.
 //
 // Coordinates are rounded to one decimal and points closer together than
 // SIMPLIFY_PX are dropped. On a 1100px-wide map that is invisible, and it is

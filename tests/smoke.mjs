@@ -1,5 +1,5 @@
 // Headless smoke test. There is no jsdom available in this sandbox and no
-// network to install one, so this provides just enough of a DOM, Leaflet, gapi
+// network to install one, so this provides just enough of a DOM, gapi
 // and IndexedDB for the real modules to load and run. It will not catch layout
 // or paint problems - but it does catch the failure mode that matters most for
 // a module split: a module that throws on load, a function that reaches for
@@ -71,7 +71,7 @@ function mkEl(id, tag) { const e = new El(tag); e.id = id; byId.set(id, e); retu
     'collection-view', 'cv-sidebar', 'cv-title', 'cv-controls-row', 'icon-row',
     'globe-view', 'signout-btn', 'back-btn', 'view-toggle-btn', 'color-mode-btn', 'color-mode-dot', 'color-mode-label',
     'reset-btn', 'export-btn', 'info-btn', 'search-box', 'search-ghost', 'item-type-btn',
-    'cv-main', 'map', 'list-view',
+    'cv-main', 'list-view',
     'modal-backdrop', 'modal', 'modal-header', 'modal-title', 'modal-images',
     'organize-icon-btn', 'organize-confirm-icon-btn', 'organize-cancel-icon-btn',
     'share-icon-btn', 'share-confirm-icon-btn', 'share-cancel-icon-btn',
@@ -238,56 +238,6 @@ global.fetch = async (url) => {
     return { ok: true, json: async () => ({}), text: async () => '', blob: async () => new Blob([]) };
 };
 
-// ---------------- stub Leaflet ----------------
-function layerStub(kind) {
-    const l = {
-        kind, _tooltip: null, _style: null, _handlers: {},
-        setStyle(s) { this._style = s; return this; },
-        bindTooltip(t, o) { this._tooltip = { t, o }; return this; },
-        unbindTooltip() { this._tooltip = null; return this; },
-        getTooltip() { return this._tooltip; },
-        on(ev, fn) { (this._handlers[ev] ||= []).push(fn); return this; },
-        fire(ev) { (this._handlers[ev] || []).forEach(fn => fn.call(this, {})); },
-        addTo() { return this; },
-        getBounds() { return {}; },
-        redraw() { return this; },
-    };
-    return l;
-}
-const added = { polylines: 0, rectangles: 0, markers: 0, overlays: 0 };
-let lastMapOptions = null;
-global.L = {
-    CRS: { Simple: { __simple: true } },
-    map: (_id, opts) => (lastMapOptions = opts, {
-        setView() { return this; },
-        remove() {},
-        invalidateSize() {},
-        getBoundsZoom() { return 2; },
-        setMinZoom() {},
-        fitBounds() {},
-    }),
-    geoJSON: (data, opts) => ({
-        addTo() {
-            (data.features || []).forEach(f => opts.onEachFeature(f, layerStub('poly')));
-            return this;
-        }
-    }),
-    circleMarker: () => { added.markers++; return layerStub('marker'); },
-    polyline: () => { added.polylines++; return layerStub('polyline'); },
-    rectangle: () => { added.rectangles++; return layerStub('rect'); },
-    layerGroup: () => ({ _l: [], addTo() { return this; }, eachLayer(fn) { this._l.forEach(fn); } }),
-    svg: () => ({}),
-    svgOverlay: () => { added.overlays++; return { addTo() { return this; } }; },
-    point: (a, b) => ({ a, b }),
-    featureGroup: () => ({ getBounds: () => ({}) }),
-};
-// layerGroup children register via .addTo(group)
-const realLayerGroup = global.L.layerGroup;
-global.L.layerGroup = () => {
-    const g = realLayerGroup();
-    return g;
-};
-
 // ---------------- stub gapi / google ----------------
 const driveFiles = [];
 global.gapi = {
@@ -412,21 +362,18 @@ check('CRC folder was filed under CRI', !!state.state.collectionData['CRI']);
 check('shared note counted once overall', countries.uniqueImageCount(state.state.cvCountryMap) === 4,
     String(countries.uniqueImageCount(state.state.cvCountryMap)));
 
-await map.initMap();
-check('Antarctica excluded', !state.state.countryLayers['ATA']);
-check('normal countries drawn', !!state.state.countryLayers['FRA'] && !!state.state.countryLayers['RUS']);
+await map.loadCountryNames();
+map.applyFilters();
+check('Antarctica excluded', !state.state.countryNameLookup['ATA']);
+check('normal countries drawn', !!state.state.countryNameLookup['FRA'] && !!state.state.countryNameLookup['RUS']);
 check('micro-states are on the map even when not owned',
-    !!state.state.countryLayers['MLT'] && !!state.state.countryLayers['MCO'],
+    !!state.state.countryNameLookup['MLT'] && !!state.state.countryNameLookup['MCO'],
     'these used to be dropped entirely');
-check('micro-states are real polygons, not markers',
-    state.state.countryLayers['MLT'][0].kind === 'poly' && added.markers === 0);
 check('Kosovo resolves to KSV (its EUR-group code) despite having no ISO code',
-    !!state.state.countryLayers['KSV']);
+    !!state.state.countryNameLookup['KSV']);
 check('code-less junk features are dropped, not merged into one "-99" entry',
-    !state.state.countryLayers['-99'] && !state.state.countryLayers['null'],
-    JSON.stringify(Object.keys(state.state.countryLayers)));
-check('frame drew parallels and meridians', added.polylines > 10, String(added.polylines));
-
+    !state.state.countryNameLookup['-99'] && !state.state.countryNameLookup['null'],
+    JSON.stringify(Object.keys(state.state.countryNameLookup)));
 console.log('\nBanknotes and coins (folder-name case)');
 {
     const drive2 = await import('./js/drive.js');
@@ -588,9 +535,6 @@ console.log('\nEqual Earth projection');
     check('no country wraps across the seam',
         widest < 180, `${widestName} spans ${widest.toFixed(0)} degrees in one ring`);
 
-    check('the compass sits on a real grid intersection',
-        geo.meridianLons().includes(geo.COMPASS_CENTER_LON) &&
-        geo.parallelLats().includes(geo.COMPASS_CENTER_LAT));
 }
 
 console.log('\nList view');
@@ -613,19 +557,8 @@ state.state.colorMode = 'both';
 state.state.searchQuery = 'ger';
 matched = map.applyFilters();
 check('search matches by name', matched.length === 1 && matched[0] === 'DEU', JSON.stringify(matched));
-check('search pins the matching label', state.state.labelShownCodes.has('DEU'));
 state.state.searchQuery = '';
 map.applyFilters();
-check('clearing the search unpins it', !state.state.labelShownCodes.has('DEU'));
-
-console.log('\nP-02: labels only rebind on change');
-state.state.searchQuery = 'fra';
-map.applyFilters();
-const before = state.state.countryLayers['RUS'][0]._tooltip;
-state.state.searchQuery = 'fran';
-map.applyFilters();
-check('an unaffected country keeps its original tooltip object',
-    state.state.countryLayers['RUS'][0]._tooltip === before);
 
 console.log('\nSwitching item type recolours the map');
 {
@@ -640,7 +573,7 @@ console.log('\nSwitching item type recolours the map');
     state.state.cvCountryMap = countries.buildCountryMap(state.state.cvCountries);
     state.state.itemType = 'both';
 
-    const owned = () => [...state.state.ownedCodes].filter(c => ['FRA', 'DEU', 'RUS'].includes(c)).sort();
+    const owned = () => Object.keys(state.state.countryNameLookup).filter(state.isOwned).filter(c => ['FRA', 'DEU', 'RUS'].includes(c)).sort();
     const press = () => byId.get('item-type-btn').dispatch('click');
 
     press(); // both -> banknotes
@@ -655,7 +588,7 @@ console.log('\nSwitching item type recolours the map');
         JSON.stringify(owned()));
 
     check('a country you have both from is owned in every mode',
-        state.state.ownedCodes.has('RUS'));
+        state.isOwned('RUS'));
 
     press(); // -> both
     check('and back to both', state.state.itemType === 'both' &&
@@ -663,50 +596,6 @@ console.log('\nSwitching item type recolours the map');
 
     check('the per-country count follows the selection too',
         state.state.collectionData['RUS'].count === 2);
-}
-
-console.log('\nThe map fills in country by country');
-{
-    // Everything muted first, so the reveal below has a known starting point.
-    state.state.searchQuery = 'zzzzz';
-    map.applyFilters();
-    state.state.searchQuery = '';
-
-    const allLayers = Object.values(state.state.countryLayers).flat();
-    map.applyFilters({ animate: true, durationMs: 900 });
-    await new Promise(r => setTimeout(r, 240));
-
-    // Mid-sweep the countries must be at DIFFERENT points: some already in
-    // colour, some still waiting their turn. All at one value is the
-    // everything-at-once fade this replaced.
-    const opacities = allLayers.map(l => l._style && l._style.fillOpacity);
-    check('the countries are at different points in the reveal, not one fade',
-        new Set(opacities).size > 1, JSON.stringify([...new Set(opacities)]));
-    check('some are already colouring while others have not started at all',
-        opacities.some(o => o > 0.18) && opacities.some(o => o === 0.18),
-        JSON.stringify([...new Set(opacities)]));
-
-    // Later in the same sweep the earliest are finished while the last are not.
-    await new Promise(r => setTimeout(r, 400));
-    const later = allLayers.map(l => l._style && l._style.fillOpacity);
-    check('the first countries are done before the last ones are',
-        later.some(o => o === 0.65) && later.some(o => o < 0.65),
-        JSON.stringify([...new Set(later)]));
-
-    await new Promise(r => setTimeout(r, 900));
-    check('and every one of them reaches full colour',
-        allLayers.every(l => l._style.fillOpacity === 0.65),
-        JSON.stringify([...new Set(allLayers.map(l => l._style.fillOpacity))]));
-
-    // A four-country collection must not be stretched across the whole window
-    // just because the window allows it.
-    const cfg3 = await import('./js/config.js');
-    check('the gap between countries is capped, so a small collection is quick',
-        cfg3.REVEAL_MAX_STEP_MS <= 120 && cfg3.COUNTRY_FADE_MS < cfg3.REVEAL_MS,
-        JSON.stringify({ step: cfg3.REVEAL_MAX_STEP_MS, fade: cfg3.COUNTRY_FADE_MS }));
-    check('the whole sweep is quicker than the fade it replaced',
-        cfg3.REVEAL_MS < 4000 && cfg3.TRANSITION_MS < 2400,
-        JSON.stringify({ reveal: cfg3.REVEAL_MS, transition: cfg3.TRANSITION_MS }));
 }
 
 console.log('\nReset, shortcuts, tooltips and duplicate folders');
@@ -759,14 +648,15 @@ console.log('\nReset, shortcuts, tooltips and duplicate folders');
     press('t');
     check('T switches banknotes / coins / both', state.state.itemType === 'banknote',
         state.state.itemType);
+    // No WebGL2 here, which is exactly the device this is about.
+    state.state.currentView = 'list';
     press('v');
-    check('V switches map / list view', state.state.currentView === 'list');
-    press('v');
+    check('without a globe to switch to, V leaves the list alone', state.state.currentView === 'list');
     press('r');
     check('R resets, so T is undone again', state.state.itemType === 'both');
 
     // A key pressed into the search box must reach the search box.
-    state.state.currentView = 'map';
+    state.state.currentView = 'globe';
     const before = state.state.itemType;
     (listeners['keydown'] || []).forEach(fn =>
         fn({ key: 't', target: { tagName: 'INPUT', id: 'search-box' }, preventDefault() {} }));
@@ -822,18 +712,6 @@ console.log('\nReset, shortcuts, tooltips and duplicate folders');
     check('the printed letter is still accepted on its own',
         state.state.itemType === 'banknote');
     byId.get('reset-btn').dispatch('click');
-
-    // --- 3. Leaflet's own badge ---
-    check("Leaflet's attribution badge is off - this map draws no tiles",
-        lastMapOptions && lastMapOptions.attributionControl === false,
-        'the "Leaflet" badge and its flag sit in the corner of the map');
-    check('the map runs on the flat projected plane, not on lat/lng',
-        lastMapOptions && lastMapOptions.crs === global.L.CRS.Simple,
-        'Leaflet would re-project the already-projected coordinates');
-    check('zoom is not snapped to whole levels',
-        lastMapOptions && lastMapOptions.zoomSnap === 0,
-        'CRS.Simple doubles per level, so the map fits a whole step short and ' +
-        'leaves half the window empty');
 
     // --- 6. Two collections on one Drive folder ---
     check('removing a collection removes THAT ROW, not every row sharing its folder',
@@ -1644,99 +1522,19 @@ check('a Hebrew device locale does not leak into the date', (() => {
 
 console.log('\nA photo of your own as a country\'s fill');
 {
-    // --- the photo is measured in the MAP's pixels, not the path's box ---
-    // It used to be measured in fractions of the drawn path's bounding box.
-    // Leaflet clips a polygon to the visible area, so as soon as part of a
-    // country went off screen its box shrank and the photo slid to a different
-    // part of the note - "playing with the zoom changes what is shown".
-    const box = map.layerBox({ x: 40, y: 10 }, { x: 140, y: 90 });
-    check('the box spans the two corners of the country',
-        box.x === 40 && box.y === 10 && box.w === 100 && box.h === 80,
-        JSON.stringify(box));
-    const flipped = map.layerBox({ x: 140, y: 90 }, { x: 40, y: 10 });
-    check('and it does not care which corner came first',
-        JSON.stringify(flipped) === JSON.stringify(box), JSON.stringify(flipped));
-
-    const mapjs3 = (await import('node:fs')).readFileSync('./js/map.js', 'utf8');
-    check('the pattern is placed in the map\'s own pixels',
-        /patternUnits', 'userSpaceOnUse'/.test(mapjs3) &&
-        !/patternUnits', 'objectBoundingBox/.test(mapjs3),
-        'objectBoundingBox follows the CLIPPED path and moves with the zoom');
-    check('it is measured from the country, not from the path that was drawn',
-        /leafletMap\.latLngToLayerPoint\(bounds\.getNorthWest\(\)\)/.test(mapjs3) &&
-        /const box = boxFor\(entry\.bounds\);/.test(mapjs3));
-    // The fills are a second set of shapes over the canvas map, and Leaflet
-    // re-projects every shape it holds whenever the view changes. A hundred and
-    // twenty of them, most off screen or too small to see, were being re-laid
-    // out at the end of every zoom - which is what made zooming slow.
-    check('only the landmasses actually on screen are attached to the map',
-        /const view = leafletMap\.getBounds\(\)\.pad\(0\.3\);/.test(mapjs3) &&
-        /view\.intersects\(target\.bounds\) &&/.test(mapjs3) &&
-        />= MIN_FILL_PX;/.test(mapjs3),
-        'every fill in the collection was re-projected on every zoom');
-    check('and the ones that leave the view are detached again',
-        /if \(!wanted\) \{ hideFill\(target\); return; \}/.test(mapjs3) &&
-        /fillGroup\.removeLayer\(entry\.shape\)/.test(mapjs3));
-    check('but the shape itself is kept, not rebuilt every time',
-        /if \(!target\.entry\) createFill\(target\);/.test(mapjs3) &&
-        /entry\.attached = false;/.test(mapjs3),
-        'turning the rings back into Leaflet points is most of the work');
-    check('and put back in place whenever the map moves',
-        /leafletMap\.on\('zoomend viewreset moveend', repositionFills\)/.test(mapjs3));
-    check('the note covers the country rather than sitting inside it',
-        /preserveAspectRatio', 'xMidYMid slice'/.test(mapjs3),
-        'it was fitted inside the bounding box and left the country half bare');
-
-    // --- a country is not one shape ---
-    // France reaches the Indian Ocean and the United States reaches Guam. One
-    // box around all of that is mostly sea, and the note was stretched across
-    // the whole span, so the mainland wore a sliver of it. Each landmass now
-    // wears its own copy - and the specks are left alone, because a copy of a
-    // banknote four pixels across is a pattern and a path spent on nothing.
-    const fakeBounds = (w, h) => ({
-        getWest: () => 0, getEast: () => w, getSouth: () => 0, getNorth: () => h,
-    });
-    const piece = (w, h) => ({ bounds: fakeBounds(w, h), tag: `${w}x${h}` });
-    const kept = map.worthFilling([
-        piece(100, 80),   // the mainland
-        piece(40, 25),    // a real outlying territory
-        piece(3, 2),      // a rock
-        piece(1, 1),      // a sandbar
-    ]).map(p => p.tag);
-    check('the mainland and a real territory each get their own note',
-        kept.includes('100x80') && kept.includes('40x25'), JSON.stringify(kept));
-    check('and the specks are left with the plain colour',
-        !kept.includes('3x2') && !kept.includes('1x1'), JSON.stringify(kept));
-    const mapjs6 = (await import('node:fs')).readFileSync('./js/map.js', 'utf8');
-    check('a multi-part country is split into its landmasses before it is filled',
-        /function landmassesOf\(layer\)/.test(mapjs6) &&
-        /!L\.LineUtil\.isFlat\(latlngs\[0\]\)\) return latlngs;/.test(mapjs6),
-        'one box around the mainland AND the islands is mostly sea');
-    check('and each landmass gets a pattern of its own',
-        /key: `\$\{PATTERN_ID\(code\)\}-\$\{n\+\+\}`/.test(mapjs6) &&
-        /worthFilling\(pieces\)\.forEach/.test(mapjs6));
-
-    check('a country of one shape keeps that shape',
-        map.worthFilling([piece(10, 10)]).length === 1);
-    check('and nothing at all is not an error',
-        map.worthFilling([]).length === 0);
+    const globejs = (await import('node:fs')).readFileSync('./js/globe.js', 'utf8');
+    check('specks of a country are left without a photo of their own',
+        /p\.area < c\.pieces\[0\]\.area \* MIN_LANDMASS_SHARE/.test(globejs));
 
     // --- a big country gets a better photo, and only then ---
     // The fills are built from the 320px thumbnail already on the device. That
     // is right for a country an inch wide and visibly coarse for Russia drawn
     // a thousand pixels across.
     const mapjs5 = (await import('node:fs')).readFileSync('./js/map.js', 'utf8');
-    check('the photo is only fetched at full size once something is drawn bigger than the thumbnail',
-        /Math\.max\(w, h\) > SHARPEN_ABOVE_PX\) sharpenOne\(entry\);/.test(mapjs5) &&
-        /const SHARPEN_ABOVE_PX = 3\d\d;/.test(mapjs5),
-        'every photo would be downloaded at full size on opening the map');
-    // Zooming fires the reposition over and over. Fetching and decoding a
-    // full-size photo in the middle of that is what made the photo map stutter.
-    check('and only while the map is standing still',
-        /let sharpenTimer = null;/.test(mapjs5) &&
-        /if \(sharpenTimer\) clearTimeout\(sharpenTimer\);/.test(mapjs5) &&
-        /const SHARPEN_IDLE_MS = \d+;/.test(mapjs5),
-        'a zoom would fetch and decode photos while it was still moving');
+    check('a country is reported as large only once drawn bigger than the thumbnail',
+        /if \(px > LARGE_IMAGE_PX\) large\.push\(c\.code\);/.test(globejs) &&
+        /const LARGE_IMAGE_PX = 3\d\d;/.test(globejs),
+        'every photo would be downloaded at full size on opening the globe');
     check('the face is located ONCE, on the thumbnail, and reused on the big photo',
         /faceRects\.set\(imageId, \{ fx: rect\.x \/ w/.test(mapjs5) &&
         /const frac = faceRects\.get\(imageId\)/.test(mapjs5) &&
@@ -1745,9 +1543,8 @@ console.log('\nA photo of your own as a country\'s fill');
     check('the big photo is decoded and shrunk off the main thread',
         /await createImageBitmap\(blob\)/.test(mapjs5) &&
         /resizeWidth: dw, resizeHeight: dh, resizeQuality: 'high'/.test(mapjs5));
-    check('and fetched once per photo, however many landmasses wear it',
-        /if \(sharpPending\.has\(id\) \|\| state\.offline \|\| !state\.online\) return;/.test(mapjs5) &&
-        /sharpPending\.add\(id\);/.test(mapjs5));
+    check('and never asked for while offline',
+        /if \(state\.offline \|\| !state\.online/.test(mapjs5));
     check('the better photo is shrunk to something a screen can show',
         /const SHARP_MAX_PX = 1200;/.test(mapjs5) &&
         /SHARP_MAX_PX \/ Math\.max\(sw, sh\)/.test(mapjs5));
@@ -1794,24 +1591,8 @@ console.log('\nA photo of your own as a country\'s fill');
     check('and the map still has its URL afterwards',
         (await cache.mapFillThumbUrl('bg1')) === mapUrl);
 
-    // --- the fills never steal a click from the country underneath ---
     const fs4 = await import('node:fs');
-    const html4 = fs4.readFileSync('./index.html', 'utf8');
     const mapjs4 = fs4.readFileSync('./js/map.js', 'utf8');
-    check('the filled shapes are decoration - the click belongs to the country',
-        /\.note-fill \{ pointer-events: none; \}/.test(html4) &&
-        /interactive: false/.test(mapjs4) &&
-        /fillPane\.style\.pointerEvents = 'none'/.test(mapjs4));
-    check('the fills sit above the map and below the country names',
-        /fillPane\.style\.zIndex = 450/.test(mapjs4));
-    check('a country with a photo wears the same outline as every other country',
-        /const COUNTRY_BORDER = \{ color: BORDER_COLOR, weight: 0\.6 \};/.test(mapjs4) &&
-        (mapjs4.match(/COUNTRY_BORDER\.weight/g) || []).length === 2 &&
-        !/weight: 2\.6/.test(mapjs4),
-        'the fills had an outline four times heavier than the map underneath');
-
-    check('only the chosen countries become SVG, so the canvas map stays fast',
-        /preferCanvas: true/.test(mapjs4) && /L\.svg\(\{ pane: 'noteFills'/.test(mapjs4));
 
     // --- only ONE side of the note goes on the map ---
     // Every photo holds both faces, separated by a band of pure black, and
@@ -1885,18 +1666,6 @@ console.log('\nA photo of your own as a country\'s fill');
         /export function hasNoteFill\(code, owned\)/.test(mapjs4) &&
         /return !!imageId && isShownItem\(code, imageId\);/.test(mapjs4),
         'the islands too small for a note kept the country colour');
-    check('and switching the photo map on is itself an animated change',
-        /if \(painted\) state\.shownCodes\.add\(code\)/.test(mapjs4) &&
-        (() => {
-            // Only this handler's own body - a lazy match would happily run
-            // on to the NEXT handler's applyFilters and pass regardless.
-            const src = fs4.readFileSync('./js/app.js', 'utf8');
-            const at = src.indexOf("photo-map-btn').onclick");
-            return at !== -1 && /applyFilters\(\{ animate: true/
-                .test(src.slice(at, src.indexOf('};', at)));
-        })(),
-        'the toggle must repaint the countries, not only rebuild the fills');
-
     // --- and it is a mode you can leave ---
     const appjs4 = fs4.readFileSync('./js/app.js', 'utf8');
     check('Reset puts the map back to colours',
