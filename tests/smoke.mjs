@@ -69,7 +69,7 @@ function mkEl(id, tag) { const e = new El(tag); e.id = id; byId.set(id, e); retu
 [
     'status', 'content', 'signin-btn', 'login-box', 'login-version', 'app-version',
     'collection-view', 'cv-sidebar', 'cv-title', 'cv-controls-row', 'icon-row',
-    'globe-view', 'back-btn', 'view-toggle-btn', 'color-mode-btn', 'color-mode-dot', 'color-mode-label',
+    'globe-view', 'signout-btn', 'back-btn', 'view-toggle-btn', 'color-mode-btn', 'color-mode-dot', 'color-mode-label',
     'reset-btn', 'export-btn', 'info-btn', 'search-box', 'search-ghost', 'item-type-btn',
     'cv-main', 'map', 'list-view',
     'modal-backdrop', 'modal', 'modal-header', 'modal-title', 'modal-images',
@@ -837,7 +837,7 @@ console.log('\nReset, shortcuts, tooltips and duplicate folders');
 
     // --- 6. Two collections on one Drive folder ---
     check('removing a collection removes THAT ROW, not every row sharing its folder',
-        /i !== currentCollectionIndex/.test(appjs),
+        /list\.filter\(\(c, i\) => i !== at\)/.test(appjs),
         'filtering by folder id removed both entries when two pointed at one folder');
     check('and adding a second entry for the same folder says what will be shared',
         /already points at this same Drive folder/.test(appjs));
@@ -1339,7 +1339,7 @@ console.log('\nBoot with no connection is fast (item 2)');
     cfg2.BOOT_TIMEOUTS.gapiLoad = 4000;
     cfg2.BOOT_TIMEOUTS.googleReady = 4000;
 
-    const savedGoogle = global.google;
+    globalThis.__savedGoogle = global.google;   // given back at the end of the next section
     delete global.google;
     probeOnline = false;               // no connection
     global.navigator.onLine = true;    // ...but the device does not know it
@@ -1349,12 +1349,14 @@ console.log('\nBoot with no connection is fast (item 2)');
     await new Promise(r => setTimeout(r, 600));
     const took = Date.now() - started;
 
-    const blocks = () => byId.get('content').children.filter(c => c.id === 'login-offline-block');
-    check('with no connection the offline option appears at once, not after ' +
+    const items = () => byId.get('content').children.filter(c => c.classList.contains('collection-item'));
+    check('with no connection the saved collections are listed at once, not after ' +
           'every Google timeout has expired',
-        blocks().length === 1 && took < 2000, `blocks=${blocks().length} after ${took}ms`);
+        items().length === 1 && took < 2000, `items=${items().length} after ${took}ms`);
+    check('and nothing can be changed until signed in', state.state.offline === true);
 
-    global.google = savedGoogle;
+    cfg2.BOOT_TIMEOUTS.existingScriptWait = 20;
+    cfg2.BOOT_TIMEOUTS.retryScriptWait = 20;
     probeOnline = true;
     await (await import('./js/net.js')).checkNow();
 }
@@ -1372,8 +1374,7 @@ console.log('\nBoot with Google unreachable');
     // content to offer.
     await cache.saveSnapshot(cache.SNAP.collections, [{ id: 'c1', name: 'Saved' }]);
 
-    const savedGoogle = global.google;
-    delete global.google;   // Google's scripts never arrived
+    const savedGoogle = globalThis.__savedGoogle;   // Google's scripts still never arrived
 
     // It must NOT be waiting on window.onload: that event waits for Google's
     // <script> tags, and a request that hangs rather than fails delays it
@@ -1388,20 +1389,18 @@ console.log('\nBoot with Google unreachable');
     byId.get('signin-btn').dispatch('click');
     await new Promise(r => setTimeout(r, 400));
 
-    const blocks = () => byId.get('content').children.filter(c => c.id === 'login-offline-block');
-    check('the offline option is offered when Google cannot be reached',
-        blocks().length === 1, 'blocks: ' + blocks().length);
+    const items = () => byId.get('content').children.filter(c => c.classList.contains('collection-item'));
+    const signIns = () => byId.get('content').children.filter(c => /Sign in to Google/.test(c.textContent));
+    check('the saved collections stay listed when Google cannot be reached',
+        items().length === 1, 'items: ' + items().length);
 
     // Pressing Sign in fails again and re-offers. The note used to be replaced
     // but the button was not, so a second attempt left TWO "Continue without
     // signing in" buttons stacked up - which is what the screenshot showed.
     byId.get('signin-btn').dispatch('click');
     await new Promise(r => setTimeout(r, 300));
-    check('a second failed attempt does not stack up a second offline option',
-        blocks().length === 1, 'blocks: ' + blocks().length);
-    check('and the one that remains still has its note and its button',
-        blocks()[0] && blocks()[0].children.length === 2,
-        JSON.stringify((blocks()[0] || { children: [] }).children.map(c => c.textContent.slice(0, 20))));
+    check('a second failed attempt does not stack anything up',
+        items().length === 1 && signIns().length <= 1, `items ${items().length}, sign-ins ${signIns().length}`);
 
     global.google = savedGoogle;
     cfg2.BOOT_TIMEOUTS.existingScriptWait = 3500;

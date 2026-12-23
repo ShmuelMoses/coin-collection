@@ -17,22 +17,40 @@ export function markLayoutDirty(code) {
     dirtyLayoutKeys.add(state.currentCollectionId + '|' + code);
 }
 
-async function readLayoutsFile() {
-    const { fileId, data } = await readJsonFromAppData(LAYOUTS_FILENAME, {});
-    return { fileId, data };
+async function readLayoutsFile(known) {
+    const { fileId, md5, data, unchanged } = await readJsonFromAppData(LAYOUTS_FILENAME, {}, known);
+    return { fileId, md5, data, unchanged };
 }
 
+// The copy saved on this device when there is one, so a collection opens
+// without waiting for Drive; syncLayouts() then brings it up to date.
 export async function loadLayouts() {
     if (layoutsCache) return layoutsCache;
-    if (state.offline) {
-        // Offline: whatever was saved on the last successful online load.
-        const snap = await readSnapshot(SNAP.layouts);
-        layoutsCache = { fileId: null, data: (snap && snap.value) || {} };
+    const snap = await readSnapshot(SNAP.layouts);
+    if (snap || state.offline) {
+        layoutsCache = { fileId: (snap && snap.fileId) || null, md5: (snap && snap.md5) || null,
+                         data: (snap && snap.value) || {} };
         return layoutsCache;
     }
     layoutsCache = await readLayoutsFile();
-    saveSnapshot(SNAP.layouts, layoutsCache.data); // for the next offline visit
+    rememberLayouts(); // for the next visit
     return layoutsCache;
+}
+
+function rememberLayouts() {
+    saveSnapshot(SNAP.layouts, layoutsCache.data, { fileId: layoutsCache.fileId, md5: layoutsCache.md5 });
+}
+
+// One small request when nothing changed. True when something did.
+export async function syncLayouts() {
+    const held = layoutsCache || await loadLayouts();
+    const fresh = await readLayoutsFile(held);
+    // An edit that has not been saved yet stays: saving merges it with whatever
+    // is in Drive by then.
+    if (fresh.unchanged || dirtyLayoutKeys.size) return false;
+    layoutsCache = { fileId: fresh.fileId, md5: fresh.md5, data: fresh.data };
+    rememberLayouts();
+    return true;
 }
 
 export function resetLayouts() {
@@ -102,15 +120,10 @@ export async function saveLayoutsToDrive() {
     if (state.offline) throw new Error('Categories cannot be saved while offline.');
     const localData = layoutsCache.data;
 
-    let remote;
-    try {
-        remote = await readLayoutsFile();
-    } catch (err) {
-        // If the re-read fails we still want the edit saved; fall back to the
-        // previous whole-file behaviour rather than losing what was just done.
-        console.warn('Could not re-read layouts before saving, writing local copy:', err);
-        remote = { fileId: layoutsCache.fileId, data: localData };
-    }
+    // If this read fails the save fails, and the caller says so with the edit
+    // still on screen. It used to fall back to writing the local copy whole,
+    // which could put an old copy over newer work from another device.
+    const remote = await readLayoutsFile();
 
     const merged = remote.data || {};
     dirtyLayoutKeys.forEach(key => {
@@ -124,8 +137,9 @@ export async function saveLayoutsToDrive() {
     });
 
     const newId = await saveJsonToAppData(LAYOUTS_FILENAME, remote.fileId, merged);
-    layoutsCache = { fileId: remote.fileId || newId, data: merged };
-    saveSnapshot(SNAP.layouts, merged);
+    // No checksum for what was just written, so the next sync reads it once.
+    layoutsCache = { fileId: remote.fileId || newId, md5: null, data: merged };
+    rememberLayouts();
     dirtyLayoutKeys.clear();
 }
 

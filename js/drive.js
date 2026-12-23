@@ -27,22 +27,27 @@ export async function saveJsonToAppData(filename, fileId, value) {
     return result.id;
 }
 
-export async function readJsonFromAppData(filename, fallback) {
+// `known` is what the saved copy was taken from: { fileId, md5, data }. When the
+// file in Drive is still that one, its contents are not downloaded again.
+export async function readJsonFromAppData(filename, fallback, known) {
     const listResp = await withAuth(() => gapi.client.drive.files.list({
-        spaces: 'appDataFolder', q: `name='${filename}'`, fields: 'files(id, name)'
+        spaces: 'appDataFolder', q: `name='${filename}'`, fields: 'files(id, name, md5Checksum)'
     }));
     const files = listResp.result.files;
-    if (!files || files.length === 0) return { fileId: null, data: fallback };
-    const fileId = files[0].id;
+    if (!files || files.length === 0) return { fileId: null, md5: null, data: fallback };
+    const fileId = files[0].id, md5 = files[0].md5Checksum || null;
+    if (known && md5 && known.md5 === md5 && known.fileId === fileId) {
+        return { fileId, md5, data: known.data, unchanged: true };
+    }
     const contentResp = await withAuth(() =>
         gapi.client.drive.files.get({ fileId, alt: 'media' }));
-    return { fileId, data: JSON.parse(contentResp.body || JSON.stringify(fallback)) };
+    return { fileId, md5, data: JSON.parse(contentResp.body || JSON.stringify(fallback)) };
 }
 
 // ---------- the saved list of collections ----------
-export async function loadCollections() {
-    const { fileId, data } = await readJsonFromAppData(COLLECTIONS_FILENAME, []);
-    return { fileId, collections: data };
+export async function loadCollections(known) {
+    const { fileId, md5, data } = await readJsonFromAppData(COLLECTIONS_FILENAME, [], known);
+    return { fileId, md5, collections: data };
 }
 
 export function saveCollections(fileId, collections) {
@@ -74,7 +79,7 @@ export function parseCurrencyGroups(text) {
     return groups;
 }
 
-export async function readCurrencyGroups(rootFolderId) {
+export async function readCurrencyGroups(rootFolderId, seen) {
     try {
         // Matches the name whether it is an extensionless upload, a ".txt", or
         // a Google Doc - an exact name= match was too strict and would silently
@@ -89,6 +94,7 @@ export async function readCurrencyGroups(rootFolderId) {
             console.log(`[currency config] no file matching "${MULTI_CURRENCY_CONFIG_FILENAME}" in the collection's root folder - shared-currency merging is off.`);
             return {};
         }
+        if (seen) seen.add(file.id);
         console.log(`[currency config] using "${file.name}" (${file.mimeType})`);
 
         let text;
@@ -230,20 +236,58 @@ export function mergeCurrencyGroups(countries, currencyGroups, imagesByFolderNam
     return countries;
 }
 
-export async function fetchCollectionData(rootFolderId) {
+// ---------- has anything changed? ----------
+// Drive keeps a log of changes and hands out a bookmark into it. Asking what
+// happened since the bookmark is one small request, against a listing of every
+// folder and photo - and nearly always the answer is "nothing here".
+export async function changesBookmark() {
+    const resp = await withAuth(() => gapi.client.drive.changes.getStartPageToken({}));
+    return resp.result.startPageToken || null;
+}
+
+// Returns the new bookmark, and whether any of it concerns this collection:
+// `seen` is the id of every folder, photo and config file it was built from.
+// A long log is not read to its end - listing afresh is cheaper by then.
+const MAX_CHANGE_PAGES = 4;
+export async function changedSince(bookmark, seen) {
+    let pageToken = bookmark;
+    for (let page = 0; page < MAX_CHANGE_PAGES; page++) {
+        const resp = await withAuth(() => gapi.client.drive.changes.list({
+            pageToken, spaces: 'drive', includeRemoved: true, pageSize: 1000,
+            fields: 'nextPageToken, newStartPageToken, changes(fileId, file(parents))'
+        }));
+        const { changes, nextPageToken, newStartPageToken } = resp.result;
+        const ours = (changes || []).some(c => seen.has(c.fileId) ||
+            ((c.file && c.file.parents) || []).some(id => seen.has(id)));
+        if (ours) return { changed: true };
+        if (!nextPageToken) return { changed: !newStartPageToken, bookmark: newStartPageToken };
+        pageToken = nextPageToken;
+    }
+    return { changed: true };
+}
+
+// `seen`, when given, collects the id of everything the result depends on.
+export async function fetchCollectionData(rootFolderId, seen) {
     const [foldersResp, currencyGroups] = await Promise.all([
         withAuth(() => gapi.client.drive.files.list({
             q: `'${rootFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
             fields: 'files(id, name)',
             pageSize: 1000
         })),
-        readCurrencyGroups(rootFolderId)
+        readCurrencyGroups(rootFolderId, seen)
     ]);
     const folders = foldersResp.result.files || [];
 
     // Country folders and currency folders alike - a currency folder's images
     // are fetched once here, then reused for every country in its group.
     const imagesByFolderId = await listImagesForFolders(folders);
+    if (seen) {
+        seen.add(rootFolderId);
+        folders.forEach(f => {
+            seen.add(f.id);
+            (imagesByFolderId[f.id] || []).forEach(img => seen.add(img.id));
+        });
+    }
     // Keyed by the folder's name AS WRITTEN, not upper-cased: "ISR" and "isr"
     // are two different folders holding two different things, and folding them
     // onto one key silently threw one of them away.

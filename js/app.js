@@ -4,12 +4,18 @@
 import {
     API_KEY, APP_VERSION, TRANSITION_MS, BOOT_TIMEOUTS
 } from './config.js';
-import { initAuth, promptSignIn, trySilentSignIn, clearToken, getAccessToken, isAuthReady } from './auth.js';
-import { loadCollections, saveCollections, fetchCollectionData, getFolderInfo } from './drive.js';
+import {
+    initAuth, promptSignIn, trySilentSignIn, clearToken, getAccessToken, isAuthReady,
+    restoreToken, useRestoredToken, revokeAndForget
+} from './auth.js';
+import {
+    loadCollections, saveCollections, fetchCollectionData, getFolderInfo,
+    changesBookmark, changedSince
+} from './drive.js';
 import {
     getDriveThumbIndex, clearDriveThumbCache, clearLocalImageCache, localCacheStats,
     lastThumbUploadError, releaseModalObjectUrls, thumbErrors,
-    SNAP, saveSnapshot, readSnapshot
+    SNAP, saveSnapshot, readSnapshot, getMeta, setMeta, eraseDevice
 } from './cache.js';
 import { state, resetCollectionState } from './state.js';
 import { startConnectivityMonitor, onConnectivityChange, checkNow } from './net.js';
@@ -17,7 +23,7 @@ import {
     COUNTRY_NAMES, buildCountryMap, countryTotalCount, uniqueImageCount,
     kindCounts, KIND_BANKNOTE, KIND_COIN, KIND_UNKNOWN, findUnmappedFolders
 } from './countries.js';
-import { loadLayouts, resetLayouts } from './layouts.js';
+import { loadLayouts, syncLayouts, resetLayouts } from './layouts.js';
 import {
     initModal, closeModal, isModalOpen, setModalCollectionName, setNoteFillsRefresher
 } from './modal.js';
@@ -31,7 +37,7 @@ import {
 } from './globe-view.js';
 import { buildCollectionExport, shareOrDownloadFile, isExportCancelled } from './export.js';
 import { alertDialog, confirmDialog, showProgressDialog, showChoiceDialog, isDialogOpen } from './dialog.js';
-import { describeError, isNetworkError } from './util.js';
+import { describeError } from './util.js';
 
 const statusEl = document.getElementById('status');
 const contentEl = document.getElementById('content');
@@ -39,7 +45,9 @@ const setStatus = msg => { statusEl.textContent = msg; };
 
 document.getElementById('login-version').textContent = APP_VERSION;
 
-let collectionsState = { fileId: null, collections: [] };
+// `live` once it came from Drive in this session. Until then the file's id is
+// not known for certain, and saving without it would create a second file.
+let collectionsState = { fileId: null, md5: null, collections: [], live: false };
 let currentCollection = null;
 let currentCollectionIndex = -1;
 let currentFolderInfo = null; // {createdTime} for the open collection
@@ -175,6 +183,12 @@ async function boot() {
     // whole chain of timeouts - about half a minute - before offering the
     // offline option. This answers in milliseconds when the device knows it is
     // offline, and within a few seconds otherwise.
+    // What is saved on this device goes up first, before any request. Signing in
+    // and checking Drive then happen behind it.
+    const showing = await showSavedCopy();
+    restoreToken();
+    if (showing) { connectBehindTheScenes(); return; }
+
     setStatus('Checking your connection…');
     await checkNow();
     if (!state.online) {
@@ -189,13 +203,60 @@ async function boot() {
         if (btn) { btn.disabled = false; btn.textContent = 'Sign in with Google'; }
         // Try a silent sign-in first: if access was granted before and the
         // Google session is still live, this logs back in with no click.
-        trySilentSignIn();
+        resumeSession();
     } catch (err) {
         console.error(err);
         await offerOfflineMode(navigator.onLine === false || !state.online
             ? 'You appear to be offline.'
             : "Google's sign-in could not be reached.");
     }
+}
+
+// ---------- the saved copy first ----------
+async function showSavedCopy() {
+    const snap = await readSnapshot(SNAP.collections);
+    if (!snap || !snap.value || !snap.value.length) return false;
+    state.offline = true;            // nothing can be written until signed in
+    state.connecting = true;
+    collectionsState = { fileId: snap.fileId || null, md5: snap.md5 || null, collections: snap.value, live: false };
+    updateConnectionUi();
+    await showCollectionsScreen({ fromSnapshot: true });
+    return true;
+}
+
+async function connectBehindTheScenes() {
+    try {
+        await checkNow();
+        if (state.online) {
+            await ensureGoogleReady();
+            resumeSession();
+            // Google answers a silent attempt at once or not at all.
+            setTimeout(() => { if (quietAttempt) stopConnecting(); }, 5000);
+            return;
+        }
+    } catch (err) {
+        console.warn('Google could not be reached; staying on the saved copy:', err);
+    }
+    stopConnecting();
+}
+
+// Now it can be said: this is the saved copy, and signing in takes a press.
+function stopConnecting() {
+    if (!state.connecting) return;
+    state.connecting = false;
+    updateConnectionUi();
+    if (onCollectionsList() && state.offline) showCollectionsScreen({ fromSnapshot: true });
+}
+
+const onCollectionsList = () => document.getElementById('collection-view').style.display !== 'flex';
+
+// A sign-in this tab already has is simply used. Only without one is Google
+// asked, silently: nobody pressed anything, so a refusal is not worth a message.
+let quietAttempt = false;
+function resumeSession() {
+    if (useRestoredToken()) { startSignedInSession(); return; }
+    quietAttempt = true;
+    trySilentSignIn();
 }
 
 // NOT window.onload. The load event waits for every subresource, Google's two
@@ -225,7 +286,7 @@ function handleConnectivityChange(online) {
     // app simply becomes editable again with nothing to press.
     if (state.offline) {
         ensureGoogleReady()
-            .then(() => trySilentSignIn())
+            .then(resumeSession)
             .catch(err => console.warn('Could not resume the session automatically:', err));
     }
 }
@@ -238,7 +299,7 @@ function canEdit() { return !state.offline && state.online; }
 function updateConnectionUi() {
     const banner = document.getElementById('offline-banner');
     if (banner) {
-        const show = state.offline || !state.online;
+        const show = !state.connecting && (state.offline || !state.online);
         banner.classList.toggle('shown', show);
         const text = document.getElementById('offline-banner-text');
         const signIn = document.getElementById('offline-banner-btn');
@@ -301,17 +362,11 @@ async function offerOfflineMode(reason) {
 
 async function enterOfflineMode(collections) {
     state.offline = true;
-    collectionsState = { fileId: null, collections: collections || [] };
+    state.connecting = false;
+    collectionsState = { fileId: null, md5: null, collections: collections || [], live: false };
     updateConnectionUi();
     setStatus('');
     await showCollectionsScreen({ fromSnapshot: true });
-}
-
-// Leaving offline mode: a successful sign-in re-reads everything from Drive.
-function leaveOfflineMode() {
-    state.offline = false;
-    resetLayouts();
-    updateConnectionUi();
 }
 
 // Applies the disabled look to everything that would write to Drive. They stay
@@ -327,32 +382,163 @@ function applyConnectionRestrictions() {
         if (el) el.classList.toggle('offline-disabled', locked);
     });
     const signinBtn = document.getElementById('info-signin-btn');
-    if (signinBtn) signinBtn.style.display = state.offline ? 'flex' : 'none';
+    if (signinBtn) signinBtn.style.display = state.offline && !state.connecting ? 'flex' : 'none';
 }
 
 async function startSignedInSession() {
     signedOutShown = false;
-    // Signing in from offline mode should return you to what you were looking
-    // at, not throw you back to the collections list.
-    const reopen = state.offline ? currentCollection : null;
-    leaveOfflineMode();
+    quietAttempt = false;
+    const showingSaved = collectionsState.collections.length > 0;
     try {
-        if (reopen) {
-            await openCollection(reopen, { inPlace: true });
-        } else {
+        if (!showingSaved) {
+            state.offline = false;
+            state.connecting = false;
+            updateConnectionUi();
             setStatus('Loading your collections...');
             await showCollectionsScreen();
+            return;
         }
+        // The saved copy stays on screen while it is checked. Editing opens
+        // once the categories are known to be current, not before.
+        if (!await syncCollections()) return;
+        const rearranged = await syncLayouts();
+        state.offline = false;
+        state.connecting = false;
+        updateConnectionUi();
+        if (onCollectionsList()) await showCollectionsScreen({ fromSnapshot: true });
+        else {
+            if (rearranged) applyFilters();     // which photo a country wears is kept there too
+            await syncOpenCollection();
+        }
+        refreshCollectionNames().catch(err =>
+            console.warn('Could not refresh the collection names:', err));
     } catch (err) {
         console.error(err);
-        setStatus(describeError(err, 'Your collections could not be loaded'));
+        state.connecting = false;
+        updateConnectionUi();
+        if (onCollectionsList()) {
+            setStatus(describeError(err, 'Your collections could not be checked'));
+        }
     }
+}
+
+// ---------- checking Drive behind the saved copy ----------
+// Reads the list of collections if it changed. False when this turned out to
+// be a different Google account: the copy on the device is then someone else's,
+// and it is removed rather than mixed with theirs.
+async function syncCollections() {
+    const held = collectionsState;
+    const fresh = await loadCollections({ fileId: held.fileId, md5: held.md5, data: held.collections });
+    if (held.fileId && fresh.fileId !== held.fileId) {
+        await eraseDevice().catch(err => console.warn('Could not clear the old copy:', err));
+        resetLayouts();
+        if (!onCollectionsList()) goBackToCollections(false);
+        state.offline = false;
+        state.connecting = false;
+        rememberCollections(fresh);
+        updateConnectionUi();
+        await showCollectionsScreen({ fromSnapshot: true });
+        return false;
+    }
+    rememberCollections(fresh);
+    return true;
+}
+
+function rememberCollections({ fileId, md5, collections }) {
+    collectionsState = { fileId, md5: md5 || null, collections, live: true };
+    saveSnapshot(SNAP.collections, collections, { fileId, md5: md5 || null });
+}
+
+// The one way the list is written, always onto a file whose id is known.
+async function commitCollections(change) {
+    if (!collectionsState.live) rememberCollections(await loadCollections());
+    const updated = change(collectionsState.collections);
+    const fileId = await saveCollections(collectionsState.fileId, updated);
+    rememberCollections({ fileId, collections: updated });
+}
+
+// Everything is listed afresh now and then even if the log shows nothing: it
+// may not mention a folder that belongs to someone else.
+const FULL_CHECK_AFTER_MS = 24 * 3600 * 1000;
+
+// Lists the collection from Drive and saves it, with the bookmark taken BEFORE
+// the listing so that nothing which happens meanwhile can be missed.
+async function readCollectionFromDrive(col) {
+    const seen = new Set();
+    const bookmark = await changesBookmark().catch(err => {
+        console.warn('No bookmark into the Drive changes:', err);
+        return null;
+    });
+    const [countries, folderInfo] = await Promise.all([
+        fetchCollectionData(col.id, seen),
+        // Only for the info panel's date and the name.
+        getFolderInfo(col.id).catch(err => {
+            console.warn('Could not read folder metadata:', err);
+            return null;
+        })
+    ]);
+    saveSnapshot(SNAP.collection(col.id), countries,
+        { folderInfo, bookmark, seen: [...seen], listedAt: Date.now() });
+    // The collection carries its folder's name, and follows it.
+    if (folderInfo && folderInfo.name && folderInfo.name !== col.name) {
+        col.name = folderInfo.name;
+        commitCollections(list => list.map(c => c.id === col.id ? Object.assign({}, c, { name: folderInfo.name }) : c))
+            .catch(err => console.warn('Could not save the folder name:', err));
+    }
+    return { countries, folderInfo };
+}
+
+let syncing = null;
+function syncOpenCollection() {
+    if (syncing) return syncing;
+    syncing = checkOpenCollection().finally(() => { syncing = null; });
+    return syncing;
+}
+
+async function checkOpenCollection() {
+    const col = currentCollection;
+    if (!col || state.offline || !state.online) return;
+    const stillOpen = () => currentCollection === col && !onCollectionsList();
+    const snap = await readSnapshot(SNAP.collection(col.id));
+
+    if (snap && snap.bookmark && snap.seen && Date.now() - (snap.listedAt || 0) < FULL_CHECK_AFTER_MS) {
+        const news = await changedSince(snap.bookmark, new Set(snap.seen)).catch(err => {
+            // An answer that cannot be read is the same as "something changed".
+            console.warn('Could not read the Drive changes:', err);
+            return { changed: true };
+        });
+        if (!news.changed) {
+            const { savedAt, value, ...rest } = snap;
+            saveSnapshot(SNAP.collection(col.id), value, { ...rest, bookmark: news.bookmark });
+            return;
+        }
+    }
+
+    const { countries, folderInfo } = await readCollectionFromDrive(col);
+    // Never under an open window: someone may be arranging what is in it.
+    while (stillOpen() && isModalOpen()) await new Promise(r => setTimeout(r, 700));
+    if (!stillOpen()) return;
+    currentFolderInfo = folderInfo || currentFolderInfo;
+    document.getElementById('cv-title').textContent = col.name;
+    setModalCollectionName(col.name);
+    if (JSON.stringify(countries) !== JSON.stringify(state.cvCountries)) showCountries(countries);
+}
+
+// New contents in the view that is already open. The map does not move.
+function showCountries(countries) {
+    state.cvCountries = countries;
+    state.cvCountryMap = buildCountryMap(countries);
+    rebuildCollectionData();
+    noteUnmappedFolders();
+    renderList();
+    applyFilters();
 }
 
 // Google reports here when the sign-in window never opened at all. It used to
 // report nowhere: the failure was completely silent, which is what pressing
 // Sign in and having nothing happen actually looked like.
 function reportSignInError(type) {
+    if (quietAttempt) { quietAttempt = false; stopConnecting(); return; }
     const message = type === 'popup_failed_to_open'
         ? 'Your browser blocked the Google sign-in window. Allow pop-ups for this ' +
           'site and press Sign in again.'
@@ -367,6 +553,15 @@ function reportSignedOut() {
     clearToken();
     if (signedOutShown) return;
     signedOutShown = true;
+    // An hour has passed and Google wants a press. Everything on screen is
+    // still good, so it stays; only changes wait for the sign-in.
+    if (collectionsState.collections.length) {
+        state.offline = true;
+        state.connecting = false;
+        updateConnectionUi();
+        if (onCollectionsList()) showCollectionsScreen({ fromSnapshot: true });
+        return;
+    }
 
     destroyGlobe();
     destroyMap();
@@ -391,10 +586,8 @@ function reportSignedOut() {
 // ---------- collections screen ----------
 async function showCollectionsScreen(opts) {
     if (!(opts && opts.fromSnapshot) && !state.offline) {
-        const { fileId, collections } = await loadCollections();
-        collectionsState = { fileId, collections };
-        // Recorded so the list can be shown next time there is no connection.
-        saveSnapshot(SNAP.collections, collections);
+        // Recorded, so next time the list is there before Drive is asked.
+        rememberCollections(await loadCollections());
     }
     const { collections } = collectionsState;
     setStatus('');
@@ -443,10 +636,10 @@ async function showCollectionsScreen(opts) {
             console.warn('Could not refresh the collection names:', err));
     }
 
-    if (state.offline) {
+    if (state.offline && !state.connecting) {
         const note = document.createElement('p');
         note.id = 'login-offline-note';
-        note.textContent = 'Offline - this is the copy saved on this device. ' +
+        note.textContent = (state.online ? 'Not signed in' : 'Offline') + ' - this is the copy saved on this device. ' +
             'Sign in to make changes.';
         contentEl.appendChild(note);
 
@@ -469,10 +662,16 @@ let signInInFlight = false;
 // they are brought back into step - in the background, after the list is on
 // screen, since it is a handful of small metadata reads and none of them should
 // delay showing anything.
+const NAMES_CHECKED_KEY = 'collectionNamesChecked';
 async function refreshCollectionNames() {
     if (state.offline || !state.online) return;
     const cols = collectionsState.collections;
     if (!cols.length) return;
+
+    // A name matters little and costs a request per collection: once a day.
+    // Opening a collection corrects its own name anyway.
+    const checked = await getMeta(NAMES_CHECKED_KEY).catch(() => null);
+    if (checked && checked.at > Date.now() - FULL_CHECK_AFTER_MS && checked.count === cols.length) return;
 
     const infos = await Promise.all(cols.map(c =>
         getFolderInfo(c.id).catch(err => {
@@ -480,19 +679,14 @@ async function refreshCollectionNames() {
             return null;
         })));
 
-    let changed = false;
-    const updated = cols.map((c, i) => {
-        const name = infos[i] && infos[i].name;
-        if (!name || name === c.name) return c;
-        changed = true;
-        return Object.assign({}, c, { name });
-    });
-    if (!changed) return;
+    setMeta(NAMES_CHECKED_KEY, { at: Date.now(), count: cols.length }).catch(() => {});
 
-    collectionsState.collections = updated;
-    saveSnapshot(SNAP.collections, updated);
+    const names = new Map(cols.map((c, i) => [c.id, infos[i] && infos[i].name]));
+    if (!cols.some(c => names.get(c.id) && names.get(c.id) !== c.name)) return;
+    const rename = list => list.map(c => names.get(c.id) ? Object.assign({}, c, { name: names.get(c.id) }) : c);
+    collectionsState.collections = rename(cols);
     try {
-        collectionsState.fileId = await saveCollections(collectionsState.fileId, updated);
+        await commitCollections(rename);
     } catch (err) {
         // The screen is already right; it will simply be corrected again next
         // time rather than being left wrong.
@@ -517,6 +711,7 @@ async function refreshCollectionNames() {
 // click. Everything slow is done ahead of time instead: boot does it, and so
 // does the connectivity monitor the moment the connection returns.
 function attemptSignIn() {
+    quietAttempt = false;
     if (signInInFlight) return;
     if (isAuthReady() && state.online) {
         try {
@@ -557,7 +752,8 @@ async function prepareThenSignIn() {
     // there when the message is dismissed rather than leaving them with a
     // dialog and no way forward. offerOfflineMode replaces the whole block, so
     // pressing Sign in repeatedly cannot stack up copies of it.
-    if (document.getElementById('login-box').style.display !== 'none') {
+    // With the saved list on screen there is already a way forward.
+    if (document.getElementById('login-box').style.display !== 'none' && !collectionsState.collections.length) {
         await offerOfflineMode('Google could not be reached.');
     }
     await alertDialog(
@@ -616,11 +812,9 @@ async function pickerCallback(data) {
     // The new list is built without touching the live one, and only committed
     // after Drive confirms the write - pushing first meant a failed save left a
     // collection on screen that had never been persisted.
-    const updated = collectionsState.collections.concat([{ id: folder.id, name: folder.name }]);
     setStatus('Saving...');
     try {
-        const newFileId = await saveCollections(collectionsState.fileId, updated);
-        collectionsState = { fileId: newFileId, collections: updated };
+        await commitCollections(list => list.concat([{ id: folder.id, name: folder.name }]));
         await showCollectionsScreen();
     } catch (err) {
         console.error('Could not save the new collection:', err);
@@ -635,20 +829,25 @@ async function openCollection(col, opts) {
     p.textContent = `Opening "${col.name}"...`;
     contentEl.appendChild(p);
 
-    if (state.offline) {
-        const snap = await readSnapshot(SNAP.collection(col.id));
-        if (!snap) {
-            contentEl.innerHTML = '';
-            await alertDialog(
-                `"${col.name}" has not been saved for offline use yet. Open it once ` +
-                `while connected and it will be available here afterwards.`,
-                'Not available offline');
-            await showCollectionsScreen({ fromSnapshot: true });
-            return;
-        }
+    // From the device whenever it is there, signed in or not; Drive is then
+    // asked what changed.
+    const snap = await readSnapshot(SNAP.collection(col.id));
+    if (snap) {
         setStatus('');
         currentFolderInfo = snap.folderInfo || null;
         await showCollectionView(col, snap.value, opts);
+        syncOpenCollection().catch(err => console.warn('Could not check Drive for changes:', err));
+        return;
+    }
+    // Signing in may be a moment away.
+    while (state.connecting) await new Promise(r => setTimeout(r, 100));
+    if (state.offline) {
+        contentEl.innerHTML = '';
+        await alertDialog(
+            `"${col.name}" has not been saved on this device yet. Sign in and open it ` +
+            `once, and it will be available here afterwards.`,
+            'Not available yet');
+        await showCollectionsScreen({ fromSnapshot: true });
         return;
     }
 
@@ -659,29 +858,9 @@ async function openCollection(col, opts) {
     getDriveThumbIndex().catch(err => console.warn('Thumbnail index warm-up failed:', err));
 
     try {
-        // Folder metadata is fetched alongside the contents (not awaited
-        // separately) purely so the info panel can show a creation date.
-        const [countries, folderInfo] = await Promise.all([
-            fetchCollectionData(col.id),
-            getFolderInfo(col.id).catch(err => {
-                console.warn('Could not read folder metadata:', err);
-                return null;
-            })
-        ]);
+        const { countries, folderInfo } = await readCollectionFromDrive(col);
         currentFolderInfo = folderInfo;
-        // Already fetched for the info panel's creation date, so adopting the
-        // folder's name here is free - and it covers a collection opened before
-        // the background refresh has finished.
-        if (folderInfo && folderInfo.name && folderInfo.name !== col.name) {
-            col.name = folderInfo.name;
-            saveCollections(collectionsState.fileId, collectionsState.collections)
-                .then(id => { collectionsState.fileId = id; })
-                .catch(err => console.warn('Could not save the folder name:', err));
-        }
         setStatus('');
-        // Everything needed to show this collection again with no connection,
-        // including the folder date the info panel displays.
-        saveSnapshot(SNAP.collection(col.id), countries, { folderInfo });
         await showCollectionView(col, countries, opts);
     } catch (err) {
         console.error(err);
@@ -690,23 +869,6 @@ async function openCollection(col, opts) {
         e.style.color = 'var(--accent-none)';
         e.textContent = describeError(err, `"${col.name}" could not be opened`);
         contentEl.appendChild(e);
-        // A network failure is exactly when the saved copy is worth offering.
-        if (isNetworkError(err)) {
-            const snap = await readSnapshot(SNAP.collection(col.id));
-            if (snap) {
-                const useCache = document.createElement('button');
-                useCache.className = 'legend-btn';
-                useCache.style.justifyContent = 'center';
-                useCache.textContent = 'Open the saved copy instead';
-                useCache.onclick = async () => {
-                    state.offline = true;
-                    updateConnectionUi();
-                    currentFolderInfo = snap.folderInfo || null;
-                    await showCollectionView(col, snap.value, opts);
-                };
-                contentEl.appendChild(useCache);
-            }
-        }
         const back = document.createElement('button');
         back.className = 'legend-btn';
         back.style.justifyContent = 'center';
@@ -744,16 +906,20 @@ async function showCollectionView(col, countries, opts) {
     updateConnectionUi();
     await initMap({ namesOnly: drawsGlobe() });
     await openGlobe(true);
-    // Which folders produced nothing. Only answerable once the map is built,
-    // because "on the map" means "has a polygon in countryLayers".
+    noteUnmappedFolders();
+    renderList(); // after initMap, so countryNameLookup is populated
+    if (!inPlace) history.pushState({ screen: 'collection' }, '');
+}
+
+// Which folders produced nothing. Only answerable once the map is built,
+// because "on the map" means "has an entry in countryLayers".
+function noteUnmappedFolders() {
     state.unmappedFolders = findUnmappedFolders(
         state.cvCountries, new Set(Object.keys(state.countryLayers)));
     if (state.unmappedFolders.length) {
         console.warn('[folders] not represented on the map:',
             state.unmappedFolders.map(u => u.folder).join(', '));
     }
-    renderList(); // after initMap, so countryNameLookup is populated
-    if (!inPlace) history.pushState({ screen: 'collection' }, '');
 }
 
 function goBackToCollections(fromPopstate) {
@@ -767,8 +933,8 @@ function goBackToCollections(fromPopstate) {
     setModalCollectionName('');
     document.getElementById('collection-view').style.display = 'none';
     document.getElementById('login-box').style.display = 'block';
-    contentEl.innerHTML = '<p>Loading your collections...</p>';
-    showCollectionsScreen({ fromSnapshot: state.offline });
+    // The list is already here; it was checked when the session started.
+    showCollectionsScreen({ fromSnapshot: true });
     if (!fromPopstate) {
         state.suppressNextPopstate = true;
         history.back();
@@ -1256,11 +1422,13 @@ async function removeOpenCollection() {
     // same Drive folder (see the warning when one is added), and filtering on
     // the id removed every one of them at once - so removing one duplicate
     // silently took its twin with it.
-    const updated = collectionsState.collections.filter((c, i) =>
-        currentCollectionIndex >= 0 ? i !== currentCollectionIndex : c.id !== col.id);
     try {
-        const newFileId = await saveCollections(collectionsState.fileId, updated);
-        collectionsState = { fileId: newFileId, collections: updated };
+        await commitCollections(list => {
+            // The list may have been read again since this one was opened.
+            const at = currentCollectionIndex >= 0 && (list[currentCollectionIndex] || {}).id === col.id
+                ? currentCollectionIndex : list.findIndex(c => c.id === col.id);
+            return list.filter((c, i) => i !== at);
+        });
         goBackToCollections(false);
     } catch (err) {
         console.error('Could not remove the collection:', err);
@@ -1498,8 +1666,29 @@ document.getElementById('export-btn').onclick = exportWholeCollection;
 document.getElementById('delete-collection-btn').onclick = removeOpenCollection;
 document.getElementById('folder-help-btn').onclick = () => { closeCacheModal(); showFolderHelp(); };
 document.getElementById('info-signin-btn').onclick = () => { closeCacheModal(); attemptSignIn(); };
+document.getElementById('signout-btn').onclick = async () => {
+    const ok = await confirmDialog(
+        'Cancel this app\'s permission at Google, and delete the photos and the saved copy of your ' +
+        'collections from this device? Nothing in your Google Drive is deleted, but you will be asked ' +
+        'to approve the app again the next time you sign in.',
+        { title: 'Sign out and clear this device', confirmLabel: 'Sign out' });
+    if (!ok) return;
+    releaseModalObjectUrls();
+    await revokeAndForget();
+    try {
+        await eraseDevice();
+    } catch (err) {
+        await alertDialog(describeError(err, 'You are signed out, but the saved copy could not be deleted'));
+        return;
+    }
+    location.reload();
+};
 const bannerSignInBtn = document.getElementById('offline-banner-btn');
 if (bannerSignInBtn) bannerSignInBtn.onclick = () => attemptSignIn();
+// On a phone there is no room for that button, so the message itself does it.
+document.getElementById('offline-banner-text').onclick = () => {
+    if (state.online && state.offline) attemptSignIn();
+};
 
 // Clears BOTH caches. It used to delete only the Drive-side copies, so every
 // picture still appeared instantly - offline included - immediately after

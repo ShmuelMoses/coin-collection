@@ -2,6 +2,12 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <!-- What this page may load and, more to the point, where it may SEND
+         anything: this site and Google, nowhere else. Were a foreign script
+         ever to get in, it would not run; and nothing running here could pass
+         the Drive permission or the photos on to another address. It has to
+         come before the first script. Adding a service means adding it here. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://apis.google.com https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/; img-src 'self' blob: data:; connect-src 'self' https://www.googleapis.com https://content.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com https://content.googleapis.com https://docs.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
     <!-- maximum-scale/user-scalable are deliberately NOT set: blocking pinch
          zoom document-wide also stops you magnifying a small banknote, and the
          map does its own pinch handling anyway (see #map's touch-action). -->
@@ -664,6 +670,9 @@
             <button id="info-signin-btn" class="legend-btn info-action" style="display:none;">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
                 <span>Sign in to Google</span>
+            </button>
+            <button id="signout-btn" class="legend-btn info-action">
+                <span>Sign out and clear this device</span>
             </button>
             <p id="cache-modal-stats">Loading…</p>
             <div id="info-errors"></div>

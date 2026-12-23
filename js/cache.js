@@ -126,6 +126,19 @@ export function clearLocalImageCache() {
     }));
 }
 
+// Everything this app ever kept on the device: photos, saved copies, indexes.
+export function eraseDevice() {
+    driveThumbIndexPromise = null;
+    lastThumbSyncTime = null;
+    return getDB().then(db => new Promise((resolve, reject) => {
+        const tx = db.transaction(['images', 'meta'], 'readwrite');
+        tx.objectStore('images').clear();
+        tx.objectStore('meta').clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+    }));
+}
+
 const cacheGet = key => storeGet('images', key);
 const cacheSet = (key, blob) => storePut('images', key, blob);
 const cacheDelete = key => storeDelete('images', key);

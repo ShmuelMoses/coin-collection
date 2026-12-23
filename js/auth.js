@@ -8,6 +8,55 @@
 
 import { CLIENT_ID, SCOPES } from './config.js';
 
+// ---------- surviving a reload ----------
+// The token is kept in sessionStorage, which belongs to this one tab and is
+// gone when the tab or the installed app is closed. Deliberately not
+// localStorage: that would leave a key to the whole Drive lying on the device,
+// readable by every page under the same github.io address. It is never kept
+// past its own expiry, and never written anywhere else.
+const SESSION_KEY = 'coin-collection:session';
+
+function rememberToken() {
+    try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ token: accessToken, expiresAt: tokenExpiresAt })); }
+    catch (err) { /* storage blocked: a reload asks for sign-in, as before */ }
+}
+function forgetToken() {
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (err) { /* nothing was stored */ }
+}
+
+// Picks up the token this tab already had. False when there is none, or not
+// enough of its hour is left to be worth using.
+export function restoreToken() {
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(SESSION_KEY)); } catch (err) { /* treated as none */ }
+    if (saved && typeof saved.token === 'string' && Number(saved.expiresAt) > Date.now() + TOKEN_REFRESH_MARGIN_MS
+        && Number(saved.expiresAt) < Date.now() + 24 * 3600 * 1000) {
+        accessToken = saved.token;
+        tokenExpiresAt = Number(saved.expiresAt);
+        return true;
+    }
+    forgetToken();
+    return false;
+}
+
+// Hands a restored token to Google's client, once that has loaded.
+export function useRestoredToken() {
+    if (tokenLooksExpired()) return false;
+    gapi.client.setToken({ access_token: accessToken });
+    return true;
+}
+
+// Cancels the permission at Google as well, so a copy of the token is worthless.
+export function revokeAndForget() {
+    const token = accessToken;
+    clearToken();
+    return new Promise(resolve => {
+        if (!token || typeof google === 'undefined' || !(google.accounts && google.accounts.oauth2)) { resolve(); return; }
+        setTimeout(resolve, 4000);      // no connection: it lapses by itself within the hour
+        try { google.accounts.oauth2.revoke(token, () => resolve()); } catch (err) { resolve(); }
+    });
+}
+
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000; // refresh this long before expiry
 const TOKEN_REFRESH_TIMEOUT_MS = 20 * 1000;    // give up waiting on a silent refresh
 
@@ -83,6 +132,7 @@ function handleTokenResponse(response) {
         // expires_in is seconds; default to the documented 1 hour.
         tokenExpiresAt = Date.now() + (Number(response.expires_in) || 3600) * 1000;
         gapi.client.setToken({ access_token: accessToken });
+        rememberToken();
     }
     if (pendingTokenResolve) {
         const resolve = pendingTokenResolve;
@@ -139,6 +189,8 @@ export function isAuthError(err) {
 export function clearToken() {
     accessToken = null;
     tokenExpiresAt = 0;
+    forgetToken();
+    try { gapi.client.setToken(null); } catch (err) { /* Google's client is not loaded */ }
 }
 
 // Every Drive call goes through here: refreshes first if the token is about to

@@ -57,6 +57,9 @@ export const state = {
     // every control that would change something is disabled rather than left
     // to fail at the moment it is pressed.
     offline: false,
+    // The saved copy is on screen and signing in is still being tried, so it is
+    // too early to say "not signed in".
+    connecting: false,
     // Whether the network is actually reachable RIGHT NOW, maintained by
     // net.js. Deliberately separate from `offline` above: those are different
     // questions ("am I signed in?" vs "is there a connection?") and conflating
