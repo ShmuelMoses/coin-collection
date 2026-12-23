@@ -11,7 +11,7 @@
 // served stale. They simply fail offline, which app.js handles by staying on
 // the sign-in screen.
 
-const VERSION = 'v2.33';
+const VERSION = 'v2.34';
 const SHELL_CACHE = 'collections-shell-' + VERSION;
 
 // Everything the app needs to boot with no network.
@@ -34,6 +34,8 @@ const SHELL_ASSETS = [
     './js/drive.js',
     './js/export.js',
     './js/geo.js',
+    './js/globe.js',
+    './js/globe-view.js',
     './js/layouts.js',
     './js/list.js',
     './js/map.js',

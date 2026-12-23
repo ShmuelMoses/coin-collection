@@ -241,7 +241,7 @@
         #offline-banner svg { flex: 0 0 auto; color: var(--accent-none); }
         #offline-banner span { flex: 1 1 auto; }
         #offline-banner-btn {
-            flex: 0 0 auto; align-items: center;
+            flex: 0 0 auto; align-items: center; width: auto; margin: 0;
             padding: 3px 12px; font: inherit; font-size: 12px; cursor: pointer;
             color: var(--text); background: var(--panel);
             border: 1px solid var(--border); border-radius: 4px;
@@ -261,6 +261,10 @@
            document-wide via the viewport meta, which used to also block
            pinch-zooming a photo. */
         #map { height: 100%; width: 100%; background: var(--map-bg); touch-action: none; }
+        /* The globe lies over the flat map, which stays laid out behind it. */
+        #globe-view { position: absolute; inset: 0; overflow: hidden; background: var(--bg-solid); }
+        .globe-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+        .globe-label { position: absolute; top: 0; left: 0; white-space: nowrap; }
         /* Keyboard focus was previously invisible everywhere. */
         :focus-visible { outline: 2px solid var(--accent-owned); outline-offset: 2px; }
         /* Decorative antique-map compass rose is added as a real Leaflet
@@ -563,6 +567,7 @@
         </div>
         <div id="cv-main">
             <div id="map"></div>
+            <div id="globe-view" style="display:none;"></div>
             <div id="list-view"></div>
         </div>
         <div id="modal-backdrop"></div>

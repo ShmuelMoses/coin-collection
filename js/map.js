@@ -152,8 +152,26 @@ function animateFill(changes, durationMs, onDone) {
 // ownedCodes remember what is on screen - so each call only touches what is
 // different. Typing in the search box colours instantly; animating that too
 // would make it feel laggy.
+// Told after every repaint of the map, so the globe can follow the same filters
+// without this module having to know about it.
+let afterFilters = () => {};
+export function setFilterListener(fn) { afterFilters = fn || (() => {}); }
+
+// Whether a country is coloured at all. In the photo map that is not the same
+// as passing the filters: a country you have nothing from is left uncoloured
+// there, because a map of red countries competes with the photos, and one
+// wearing a photo is not painted underneath it - the specks too small to carry
+// a note should read as empty map, not as green dots around the photo.
+// The globe asks this too, so the two can never disagree.
+export function isPainted(code, name) {
+    const owned = isOwned(code);
+    return passesFilters(code, name) && !(state.noteFills && !owned) && !hasNoteFill(code, owned);
+}
+
 export function applyFilters(opts) {
-    const animate = !!(opts && opts.animate);
+    // Behind the globe the flat map takes its colours at once: a fade nobody
+    // can see would only slow the globe down.
+    const animate = !!(opts && opts.animate) && state.currentView !== 'globe';
     const durationMs = (opts && opts.durationMs) || REVEAL_MS;
     const matched = [];
     const changes = [];
@@ -168,18 +186,9 @@ export function applyFilters(opts) {
         // whether it is coloured at all.
         const wasShown = state.shownCodes.has(code);
         const wasOwned = state.ownedCodes.has(code);
-        // What the country is PAINTED as, which in the photo map is not the
-        // same as whether it passes the filters: a country you have nothing
-        // from is left uncoloured there, because the photo map is about the
-        // photos and a map of red countries competes with them. shownCodes
-        // tracks the paint, so turning the photo map on or off is itself a
-        // change, and fades like every other change.
-        // A country wearing a photo is not painted underneath it at all. The
-        // photo covers its real landmasses; what is left over is the specks
-        // too small to carry a note, and those should read as empty map like
-        // any other country with nothing on it - not as a scatter of green
-        // dots around a country that is already coloured by its photo.
-        const painted = show && !(state.noteFills && !owned) && !hasNoteFill(code, owned);
+        // shownCodes tracks the PAINT (see isPainted), so turning the photo map
+        // on or off is itself a change, and fades like every other change.
+        const painted = isPainted(code, name);
         if (animate) {
             if (wasShown !== painted || wasOwned !== owned) {
                 changes.push({
@@ -216,6 +225,7 @@ export function applyFilters(opts) {
             });
         });
     }
+    afterFilters();
     return matched;
 }
 
@@ -330,7 +340,7 @@ function ensureDefs() {
     return fillDefs;
 }
 
-function loadImage(url) {
+export function loadImage(url) {
     return new Promise((resolve, reject) => {
         const probe = new Image();
         probe.onload = () => resolve(probe);
@@ -538,6 +548,19 @@ async function sharpImage(imageId) {
     } finally {
         if (full.close) full.close();
     }
+}
+
+// The same two pictures for the globe, which draws them itself. The sharp one
+// resolves to null when it cannot be had right now.
+export async function noteFaceUrl(imageId) {
+    return sharpCache.get(imageId) || frontSideOf(imageId, await mapFillThumbUrl(imageId));
+}
+export async function sharpNoteFaceUrl(imageId) {
+    if (sharpCache.has(imageId)) return sharpCache.get(imageId);
+    if (state.offline || !state.online || typeof createImageBitmap !== 'function') return null;
+    const href = await sharpImage(imageId);
+    if (href) sharpCache.set(imageId, href);
+    return href;
 }
 
 function sharpenOne(entry) {
@@ -819,6 +842,9 @@ function isShownItem(code, imageId) {
 // tracking which country changed for which of half a dozen reasons.
 export function refreshNoteFills() {
     if (!leafletMap) return;
+    // The globe is covering the map and draws the photos itself; the flat map
+    // catches up when it is shown again (see renderViewToggle in app.js).
+    if (state.currentView === 'globe' && state.noteFills) return;
     if (!state.noteFills) { clearFills(); return; }
     ensureFillLayer();
 

@@ -26,6 +26,9 @@ import {
     initMap, destroyMap, applyFilters, fitFrameToViewport,
     focusOnMatches, invalidateMapSize, refreshNoteFills
 } from './map.js';
+import {
+    globeSupported, showGlobe, destroyGlobe, resetGlobe, refreshGlobe, focusGlobeOn
+} from './globe-view.js';
 import { buildCollectionExport, shareOrDownloadFile, isExportCancelled } from './export.js';
 import { alertDialog, confirmDialog, showProgressDialog, showChoiceDialog, isDialogOpen } from './dialog.js';
 import { describeError, isNetworkError } from './util.js';
@@ -365,6 +368,7 @@ function reportSignedOut() {
     if (signedOutShown) return;
     signedOutShown = true;
 
+    destroyGlobe();
     destroyMap();
     releaseModalObjectUrls();
     document.getElementById('modal').style.display = 'none';
@@ -718,7 +722,7 @@ async function showCollectionView(col, countries, opts) {
     // reloads it from Drive): tear the old map down first, and take no extra
     // history entry - the user did not navigate anywhere.
     const inPlace = !!(opts && opts.inPlace);
-    if (inPlace) { destroyMap(); releaseModalObjectUrls(); }
+    if (inPlace) { destroyGlobe(); destroyMap(); releaseModalObjectUrls(); }
 
     currentCollection = col;
     state.currentCollectionId = col.id;
@@ -733,11 +737,14 @@ async function showCollectionView(col, countries, opts) {
     document.getElementById('collection-view').style.display = 'flex';
     document.getElementById('cv-title').textContent = col.name;
 
+    // Opens the way it was last looked at on this device.
+    if (!inPlace && readGlobeChoice() && globeSupported()) state.currentView = 'globe';
     renderViewToggle();
     renderItemTypeButton();
     renderPhotoMapButton();
     updateConnectionUi();
     await initMap();
+    await openGlobe();
     // Which folders produced nothing. Only answerable once the map is built,
     // because "on the map" means "has a polygon in countryLayers".
     state.unmappedFolders = findUnmappedFolders(
@@ -751,6 +758,7 @@ async function showCollectionView(col, countries, opts) {
 }
 
 function goBackToCollections(fromPopstate) {
+    destroyGlobe();
     destroyMap();
     releaseModalObjectUrls();
     resetCollectionState();
@@ -781,6 +789,7 @@ window.addEventListener('popstate', () => {
 
 // ---------- collection-view controls ----------
 const MAP_ICON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>';
+const GLOBE_ICON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></svg>';
 const LIST_ICON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>';
 
 // ---------- banknotes / coins ----------
@@ -893,7 +902,7 @@ async function showFolderHelp() {
 // from the letter the user can actually see printed on the key.
 const SHORTCUTS = [
     { key: 'i', code: 'KeyI',  id: 'info-btn',        label: 'Collection info' },
-    { key: 'v', code: 'KeyV',  id: 'view-toggle-btn', label: 'Map / list view' },
+    { key: 'v', code: 'KeyV',  id: 'view-toggle-btn', label: 'Map / globe / list view' },
     { key: 'c', code: 'KeyC',  id: 'color-mode-btn',  label: 'Colouring: have / none / both' },
     { key: 't', code: 'KeyT',  id: 'item-type-btn',   label: 'Type: banknotes / coins / both' },
     { key: 'p', code: 'KeyP',  id: 'photo-map-btn',   label: 'Map: colours / your photos' },
@@ -1014,18 +1023,70 @@ function resetView() {
     renderList();
     applyFilters({ animate: true });
     fitFrameToViewport();
+    resetGlobe();
+}
+
+// ---------- map, globe, list ----------
+// One button goes round all three. A device that cannot draw the globe goes
+// round the other two and never hears about it.
+let globeFailed = false;
+const VIEWS = {
+    map: { icon: MAP_ICON_SVG, tip: 'Switch to Map view' },
+    globe: { icon: GLOBE_ICON_SVG, tip: 'Switch to Globe view' },
+    list: { icon: LIST_ICON_SVG, tip: 'Switch to List view' },
+};
+function nextView() {
+    if (state.currentView === 'map') return globeSupported() && !globeFailed ? 'globe' : 'list';
+    return state.currentView === 'globe' ? 'list' : 'map';
+}
+
+// Storage can be blocked, and then the choice is simply not remembered.
+const GLOBE_CHOICE_KEY = 'collections-globe';
+function readGlobeChoice() {
+    try { return !globeFailed && localStorage.getItem(GLOBE_CHOICE_KEY) === '1'; } catch (err) { return false; }
+}
+function rememberGlobeChoice() {
+    if (state.currentView === 'list') return;   // the list says nothing about which map
+    try { localStorage.setItem(GLOBE_CHOICE_KEY, state.currentView === 'globe' ? '1' : '0'); } catch (err) { /* fine */ }
+}
+
+async function openGlobe() {
+    if (state.currentView !== 'globe') return;
+    try {
+        await showGlobe();
+    } catch (err) {
+        console.warn('The globe could not be drawn:', err);
+        globeFailed = true;
+        destroyGlobe();
+        state.currentView = 'map';
+        rememberGlobeChoice();
+        renderViewToggle();
+        alertDialog('This device could not draw the globe, so the flat map is shown instead.', 'Globe');
+    }
+}
+
+function focusView(matched) {
+    if (state.currentView === 'globe') focusGlobeOn(matched);
+    else focusOnMatches(matched);
 }
 
 function renderViewToggle() {
     const btn = document.getElementById('view-toggle-btn');
     const showMap = state.currentView === 'map';
-    document.getElementById('map').style.display = showMap ? 'block' : 'none';
-    document.getElementById('list-view').style.display = showMap ? 'none' : 'block';
+    const showGlobeView = state.currentView === 'globe';
+    const mapEl = document.getElementById('map');
+    // Behind the globe the map keeps its place and is only made invisible:
+    // Leaflet measures itself, and a map with no size cannot be fitted.
+    mapEl.style.display = showMap || showGlobeView ? 'block' : 'none';
+    mapEl.style.visibility = showGlobeView ? 'hidden' : '';
+    document.getElementById('globe-view').style.display = showGlobeView ? 'block' : 'none';
+    document.getElementById('list-view').style.display = state.currentView === 'list' ? 'block' : 'none';
     // The icon shows where the button will take you NEXT, not the mode you are
-    // already in - so on the map it is the list icon, and vice versa.
-    btn.innerHTML = showMap ? LIST_ICON_SVG : MAP_ICON_SVG;
-    setTip(btn, showMap ? 'Switch to List view' : 'Switch to Map view');
-    if (showMap) invalidateMapSize();
+    // already in.
+    const next = VIEWS[nextView()];
+    btn.innerHTML = next.icon;
+    setTip(btn, next.tip);
+    if (showMap) { invalidateMapSize(); refreshNoteFills(); }
 }
 
 const COLOR_MODES = [
@@ -1047,8 +1108,10 @@ function initControls() {
     const searchGhost = document.getElementById('search-ghost');
 
     document.getElementById('view-toggle-btn').onclick = () => {
-        state.currentView = state.currentView === 'map' ? 'list' : 'map';
+        state.currentView = nextView();
+        rememberGlobeChoice();
         renderViewToggle();
+        openGlobe();
     };
 
     document.getElementById('back-btn').onclick = () => goBackToCollections(false);
@@ -1099,7 +1162,7 @@ function initControls() {
         clearTimeout(searchDebounce);
         searchDebounce = setTimeout(() => {
             const matched = applyFilters();
-            if (searchBox.value.trim() !== '' && matched.length === 1) focusOnMatches(matched);
+            if (searchBox.value.trim() !== '' && matched.length === 1) focusView(matched);
         }, 120);
     };
     searchBox.onkeydown = e => {
@@ -1109,10 +1172,10 @@ function initControls() {
             searchBox.value = searchGhost.value;
             searchGhost.value = '';
             state.searchQuery = searchBox.value;
-            focusOnMatches(applyFilters());
+            focusView(applyFilters());
         } else if (e.key === 'Enter') {
             state.searchQuery = searchBox.value;
-            focusOnMatches(applyFilters());
+            focusView(applyFilters());
         }
     };
 
@@ -1489,7 +1552,7 @@ if ('serviceWorker' in navigator) {
 // The country window changes which photo a country wears; the map is what
 // draws it. map.js already imports the modal, so the refresh is handed over
 // here rather than imported back the other way.
-setNoteFillsRefresher(refreshNoteFills);
+setNoteFillsRefresher(() => { refreshNoteFills(); refreshGlobe(); });
 
 initModal();
 initControls();

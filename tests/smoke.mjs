@@ -69,7 +69,7 @@ function mkEl(id, tag) { const e = new El(tag); e.id = id; byId.set(id, e); retu
 [
     'status', 'content', 'signin-btn', 'login-box', 'login-version', 'app-version',
     'collection-view', 'cv-sidebar', 'cv-title', 'cv-controls-row', 'icon-row',
-    'back-btn', 'view-toggle-btn', 'color-mode-btn', 'color-mode-dot', 'color-mode-label',
+    'globe-view', 'back-btn', 'view-toggle-btn', 'color-mode-btn', 'color-mode-dot', 'color-mode-label',
     'reset-btn', 'export-btn', 'info-btn', 'search-box', 'search-ghost', 'item-type-btn',
     'cv-main', 'map', 'list-view',
     'modal-backdrop', 'modal', 'modal-header', 'modal-title', 'modal-images',
@@ -1876,7 +1876,7 @@ console.log('\nA photo of your own as a country\'s fill');
 
     // --- in the photo map, countries you have nothing from lose their colour ---
     check('a country you own nothing from is left uncoloured in the photo map',
-        /const painted = show && !\(state\.noteFills && !owned\) && !hasNoteFill\(code, owned\);/
+        /return passesFilters\(code, name\) && !\(state\.noteFills && !owned\) && !hasNoteFill\(code, owned\);/
             .test(mapjs4),
         'the "none yet" red would otherwise cover most of the photo map');
     // The photo covers a country's real landmasses; its specks are too small

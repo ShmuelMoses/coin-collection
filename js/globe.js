@@ -22,6 +22,9 @@ const DETAIL_IDLE_MS = 160;
 const MAX_LAT = 88;
 const MAX_ZOOM = 40;
 const TAP_SLOP_PX = 8;
+const MIN_LANDMASS_SHARE = 0.004; // smaller than this of a country: no picture on it
+const MIN_IMAGE_PX = 12;
+const LARGE_IMAGE_PX = 330;   // the thumbnails' own size
 const FINGER_PX = 16;         // how near a tiny island a tap has to land
 const HOME = { lon: 24, lat: 28, zoom: 1 };
 
@@ -107,7 +110,7 @@ function prepareCountries(features, codeOf) {
             });
             const midLat = (box[1] + box[3]) / 2;
             return {
-                rings, box, lon: (box[0] + box[2]) / 2, lat: midLat,
+                rings, box, path: null, lon: (box[0] + box[2]) / 2, lat: midLat,
                 area: (box[2] - box[0]) * (box[3] - box[1]) * Math.cos(midLat * RAD),
             };
         }).sort((a, b) => b.area - a.area);
@@ -132,7 +135,10 @@ function inRings(rings, lon, lat) {
 // options:
 //   features    GeoJSON features, longitudes running from `west` to west + 360
 //   codeOf(f)   country code, or null for land that is drawn but not tappable
-//   styleOf(code) -> { fillColor, fillOpacity }
+//   styleOf(code) -> { fillColor, fillOpacity, image? }; the image is laid
+//               over each of the country's landmasses, cropped by its coast
+//   onLargeImages(codes)   countries now showing their image drawn big
+//   onHover(code | null)   mouse only
 //   colors      { ocean, border, grid }
 //   onPick(code | null), onMove(), onFrame(ms between frames while moving)
 export function createGlobe(container, options) {
@@ -159,6 +165,44 @@ export function createGlobe(container, options) {
     const radius = () => fitR * view.zoom;       // CSS px
 
     // ---------- painting the two images ----------
+    function piecePath(p) {
+        if (p.path) return p.path;
+        p.path = new Path2D();
+        p.rings.forEach(ring => {
+            ring.forEach(([lon, lat], i) => i ? p.path.lineTo(lon, -lat) : p.path.moveTo(lon, -lat));
+            p.path.closePath();
+        });
+        return p.path;
+    }
+
+    // Each landmass wears its own copy of the picture, sized to itself, as on
+    // the flat map. The canvas is in degrees, where everything far north is
+    // stretched sideways, so the picture is stretched by the same amount and
+    // comes out in its true shape once it is on the globe.
+    function paintImage(ctx, c, image, place, sx, sy, seen) {
+        const iw = image.naturalWidth || image.width, ih = image.naturalHeight || image.height;
+        if (!iw || !ih) return 0;
+        let largest = 0;
+        c.pieces.forEach(p => {
+            const dw = p.box[2] - p.box[0], dh = p.box[3] - p.box[1];
+            if (p.area < c.pieces[0].area * MIN_LANDMASS_SHARE) return;
+            if (Math.max(dw * sx, dh * sy) < MIN_IMAGE_PX || !seen(p.box)) return;
+            const squash = Math.max(0.15, Math.cos(p.lat * RAD));
+            const scale = Math.max(dw * squash / iw, dh / ih);
+            const w = iw * scale / squash, h = ih * scale;
+            ctx.save();
+            place();
+            ctx.clip(piecePath(p));
+            ctx.clip(c.path, 'evenodd');     // not over the countries inside it
+            ctx.globalAlpha = 1;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(image, p.lon - w / 2, -p.lat - h / 2, w, h);
+            ctx.restore();
+            largest = Math.max(largest, h * sy);
+        });
+        return largest;
+    }
+
     function paint(ctx, box, sx, sy, linePx) {
         // Rows of degrees to rows of pixels; the box is [west, south, east, north].
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -167,6 +211,7 @@ export function createGlobe(container, options) {
         ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         ctx.lineJoin = 'round';
 
+        const large = [];
         const shifts = [-360, 0, 360].filter(s => west + s < box[2] && west + 360 + s > box[0]);
         shifts.forEach(shift => {
             const place = () => ctx.setTransform(sx, 0, 0, sy, (shift - box[0]) * sx, box[3] * sy);
@@ -186,6 +231,11 @@ export function createGlobe(container, options) {
                 ctx.globalAlpha = style.fillOpacity;
                 ctx.fillStyle = style.fillColor;
                 ctx.fill(c.path, 'evenodd');
+                if (style.image) {
+                    const px = paintImage(ctx, c, style.image, place, sx, sy, b =>
+                        b[2] + shift > box[0] && b[0] + shift < box[2] && b[3] > box[1] && b[1] < box[3]);
+                    if (px > LARGE_IMAGE_PX) large.push(c.code);
+                }
                 // Antarctica's outline runs along the edge of the data, which
                 // is not a coast; everything tappable has a real border.
                 if (!c.code) return;
@@ -212,6 +262,7 @@ export function createGlobe(container, options) {
         }
         ctx.stroke();
         ctx.globalAlpha = 1;
+        return large;
     }
 
     function makeCanvas(cw, ch) {
@@ -261,11 +312,12 @@ export function createGlobe(container, options) {
         if (sx <= BASE_WIDTH / 360 && sy <= BASE_WIDTH / 360) { requestDraw(); return; }
         const box = [view.lon - lonReach, south, view.lon + lonReach, north];
         const c = makeCanvas(cw, ch);
-        paint(c.getContext('2d'), box, sx, sy, Math.max(1, dpr * 0.8));
+        const large = paint(c.getContext('2d'), box, sx, sy, Math.max(1, dpr * 0.8));
         upload(detailTex, c, false);
         c.width = 0;
         detailBox = box;
         requestDraw();
+        if (large.length && options.onLargeImages) options.onLargeImages(large);
     }
 
     function scheduleDetail() {
@@ -444,7 +496,7 @@ export function createGlobe(container, options) {
     }
 
     const pointers = new Map();
-    let travelled = 0, pinch = 0, trail = [], multi = false;
+    let travelled = 0, pinch = 0, trail = [], multi = false, tapped = null;
     const local = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
     const spread = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
 
@@ -452,14 +504,32 @@ export function createGlobe(container, options) {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* already gone */ }
         stopMotion();
-        if (!pointers.size) { travelled = 0; multi = false; trail = []; }
+        if (!pointers.size) { travelled = 0; multi = false; trail = []; tapped = null; }
         pointers.set(e.pointerId, local(e));
         if (pointers.size === 2) { pinch = spread(); multi = true; }
         canvas.style.cursor = 'grabbing';
     });
+    // At most once a frame: a mouse reports far more often than that.
+    let hoverAt = null, hovered = null;
+    const setHover = code => {
+        if (code === hovered) return;
+        hovered = code;
+        options.onHover(code);
+    };
+    const hover = at => {
+        if (!options.onHover) return;
+        if (!at) { hoverAt = null; setHover(null); return; }
+        if (!hoverAt) requestAnimationFrame(() => {
+            if (hoverAt && !dead && !pointers.size) setHover(countryAt(hoverAt.x, hoverAt.y));
+            hoverAt = null;
+        });
+        hoverAt = at;
+    };
+    canvas.addEventListener('pointerleave', () => hover(null));
+
     canvas.addEventListener('pointermove', e => {
         const was = pointers.get(e.pointerId);
-        if (!was) return;
+        if (!was) { if (e.pointerType === 'mouse') hover(local(e)); return; }
         const now = local(e), dx = now.x - was.x, dy = now.y - was.y;
         pointers.set(e.pointerId, now);
         travelled += Math.hypot(dx, dy);
@@ -481,10 +551,7 @@ export function createGlobe(container, options) {
         if (pointers.size) { trail = []; return; }
         canvas.style.cursor = 'grab';
         if (cancelled) return;
-        if (!multi && travelled <= TAP_SLOP_PX) {
-            if (options.onPick) options.onPick(countryAt(at.x, at.y));
-            return;
-        }
+        if (!multi && travelled <= TAP_SLOP_PX) { tapped = at; return; }
         // Speed over the last stretch of the drag, from the events' own times:
         // a slow phone delivers fewer of them, but their times are still right.
         const last = trail[trail.length - 1];
@@ -496,6 +563,14 @@ export function createGlobe(container, options) {
     };
     canvas.addEventListener('pointerup', e => release(e, false));
     canvas.addEventListener('pointercancel', e => release(e, true));
+    // Answered on the click that follows, not as the finger lifts: a window
+    // opened any earlier would receive that same click itself, and a tap on a
+    // country would also press whatever appeared under the finger.
+    canvas.addEventListener('click', () => {
+        const at = tapped;
+        tapped = null;
+        if (at && options.onPick) options.onPick(countryAt(at.x, at.y));
+    });
 
     canvas.addEventListener('wheel', e => {
         e.preventDefault();
@@ -538,6 +613,22 @@ export function createGlobe(container, options) {
     return {
         // Colours changed: repaint both images. The globe does not move.
         repaint() { if (gl.isContextLost()) return; paintBase(); paintDetail(); requestDraw(); },
+        // Only the sharp patch, for when a better picture arrived.
+        repaintDetail() { scheduleDetail(); },
+        // Fits several countries at once, as far as a globe can show them.
+        flyToCountries(codes) {
+            const at = codes.map(c => byCode.get(c)).filter(Boolean).map(c => {
+                const { lon, lat } = c.pieces[0], k = Math.cos(lat * RAD);
+                return [k * Math.cos(lon * RAD), k * Math.sin(lon * RAD), Math.sin(lat * RAD)];
+            });
+            const sum = at.reduce((a, b) => a.map((v, i) => v + b[i]), [0, 0, 0]);
+            const len = Math.hypot(...sum);
+            if (len < 1e-6) return;
+            const mid = sum.map(v => v / len);
+            const widest = Math.max(...at.map(v => Math.acos(clamp(v[0] * mid[0] + v[1] * mid[1] + v[2] * mid[2], -1, 1))));
+            const zoom = widest > 1.2 ? 1 : clamp(0.75 / Math.sin(Math.max(widest, 0.01)), 1, 6);
+            flyTo({ lon: Math.atan2(mid[1], mid[0]) / RAD, lat: clamp(Math.asin(mid[2]) / RAD, -MAX_LAT, MAX_LAT), zoom });
+        },
         flyToCountry(code) {
             const c = byCode.get(code);
             if (!c) return;

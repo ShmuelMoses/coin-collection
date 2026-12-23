@@ -63,6 +63,14 @@ export async function getGeoFeatures() {
     return cachedGeoJson.features.filter(featureFilter);
 }
 
+// The globe wants Antarctica as well: the flat map leaves it off to save room,
+// but on a sphere a missing continent is just a hole.
+export async function getGlobeFeatures() {
+    await getGeoFeatures();
+    return cachedGeoJson.features.filter(
+        f => f.properties['name'] === 'Antarctica' || featureFilter(f));
+}
+
 // ---------- Equal Earth ----------
 // The map is drawn on the Equal Earth projection (Savric, Patterson & Jenny,
 // 2018), which the UN General Assembly voted on 4 September 2026 to recommend
