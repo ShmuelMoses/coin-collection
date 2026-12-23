@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Collection globe</title>
+    <meta name="claude:search" content="A prototype globe of a banknote and coin collection. Drag to turn it, pinch or scroll to zoom, tap a country to see how many items it holds. Drawn like an antique parchment globe, green for countries owned and red for those missing.">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#5a3d22">
+    <style>
+        * { box-sizing: border-box; }
+        /* The same palette as index.html; js/config.js reads it from here. */
+        :root {
+            color-scheme: light;
+            --bg-solid: #ece2c8; --panel-alt: #ddcda3;
+            --accent-owned: #4b6b3a; --accent-none: #a13d2b; --muted: #a89a78;
+            --text: #3b2a1a; --text-dim: rgba(59,42,26,0.72); --border: rgba(59,42,26,0.25);
+            --map-bg: #e3d5ae; --label-halo: rgba(236,226,200,0.95);
+            --map-border: rgba(59,42,26,0.45); --frame: #5a3d22; --frame-light: #e8dcbb;
+        }
+        html, body { height: 100%; }
+        body {
+            margin: 0; display: flex; flex-direction: column; overflow: hidden;
+            background: var(--bg-solid); color: var(--text);
+            font-family: Georgia, 'Times New Roman', serif;
+        }
+        header {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+            padding: 8px 12px; background: var(--panel-alt); border-bottom: 1px solid var(--border);
+        }
+        h1 { font-size: 18px; margin: 0; color: var(--accent-owned); flex: 1 1 150px; }
+        button, input {
+            min-height: 44px; border-radius: 6px; border: 1px solid var(--border);
+            background: var(--bg-solid); color: var(--text); font: inherit; font-size: 16px;
+        }
+        button { padding: 0 12px; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+        input { flex: 1 1 130px; min-width: 0; max-width: 260px; padding: 0 10px; }
+        :focus-visible { outline: 2px solid var(--accent-owned); }
+        @media (max-width: 480px) { h1 { flex-basis: 100%; } input { max-width: none; } }
+        #dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+        #globe { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+        #label {
+            position: absolute; left: 0; top: 0; pointer-events: none; white-space: nowrap;
+            font-weight: bold; font-size: 15px; text-align: center;
+            text-shadow: 0 0 3px var(--label-halo), 0 0 3px var(--label-halo), 0 0 6px var(--label-halo);
+        }
+        #label small { display: block; font-weight: normal; font-size: 13px; }
+        footer { padding: 6px 12px; font-size: 13px; color: var(--text-dim); border-top: 1px solid var(--border); }
+        #message { position: absolute; inset: 0; margin: auto; height: 3em; text-align: center; padding: 0 20px; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1 id="name">Collection globe</h1>
+        <input id="search" type="search" placeholder="Search" aria-label="Search for a country" autocomplete="off">
+        <button id="mode" type="button"><span id="dot"></span><span id="mode-label"></span></button>
+        <button id="reset" type="button">Reset</button>
+    </header>
+    <div id="globe"><div id="message">Loading…</div><div id="label" hidden></div></div>
+    <footer id="stats">&nbsp;</footer>
+
+    <script type="module">
+        // Prototype page: reads the copy of the collection the app already
+        // keeps on this device, and changes nothing. No sign-in, no Drive.
+        import { MAP_BG_COLOR, BORDER_COLOR, FRAME_COLOR, styleFor } from './js/config.js';
+        import { state, passesFilters, matchesQuery, isOwned } from './js/state.js';
+        import { getCodeForFeature, LON_MIN } from './js/geo.js';
+        import { buildCountryMap, countryTotalCount, COUNTRY_NAMES } from './js/countries.js';
+        import { createGlobe } from './js/globe.js';
+
+        const $ = id => document.getElementById(id);
+
+        const SAMPLE = { POL: 3, ARG: 5, MKD: 1, CAN: 2, CZE: 3, GEO: 3, USA: 7, UKR: 7, SRB: 3, BRA: 5,
+            CHL: 2, CYP: 1, MEX: 4, RUS: 3, BLR: 4, VEN: 1, GTM: 4, CRI: 1, PER: 2 };
+
+        // Opened read-only and without a version, so this page can never
+        // upgrade or create the app's database by accident.
+        function readSaved() {
+            return new Promise(resolve => {
+                let req;
+                try { req = indexedDB.open('coin_collection_cache'); } catch (e) { resolve(null); return; }
+                req.onupgradeneeded = () => req.transaction.abort();
+                req.onerror = () => resolve(null);
+                req.onsuccess = () => {
+                    const db = req.result;
+                    const done = v => { db.close(); resolve(v); };
+                    if (!db.objectStoreNames.contains('meta')) { done(null); return; }
+                    const store = db.transaction('meta').objectStore('meta');
+                    const list = store.get('snapshot:collections');
+                    list.onerror = () => done(null);
+                    list.onsuccess = () => {
+                        const cols = (list.result && list.result.value) || [];
+                        const tryNext = i => {
+                            if (i >= cols.length) { done(null); return; }
+                            const r = store.get('snapshot:collection:' + cols[i].id);
+                            r.onerror = () => done(null);
+                            r.onsuccess = () => r.result && r.result.value
+                                ? done({ name: cols[i].name, countries: r.result.value }) : tryNext(i + 1);
+                        };
+                        tryNext(0);
+                    };
+                };
+            });
+        }
+
+        const nameOf = code => COUNTRY_NAMES[code] || state.countryNameLookup[code] || code;
+        const MODES = [
+            { key: 'both', label: 'All', dot: 'linear-gradient(90deg, var(--accent-owned) 50%, var(--accent-none) 50%)' },
+            { key: 'owned', label: 'Have', dot: 'var(--accent-owned)' },
+            { key: 'none', label: 'Missing', dot: 'var(--accent-none)' },
+        ];
+
+        async function start() {
+            const saved = await readSaved();
+            if (saved) {
+                Object.entries(buildCountryMap(saved.countries)).forEach(([code, entry]) => {
+                    const count = countryTotalCount(entry);
+                    if (count) state.collectionData[code] = { count, name: nameOf(code) };
+                });
+                $('name').textContent = saved.name;
+            } else {
+                Object.entries(SAMPLE).forEach(([code, count]) => { state.collectionData[code] = { count, name: nameOf(code) }; });
+                $('name').textContent = 'Sample collection';
+            }
+
+            const world = await fetch('countries.geojson').then(r => {
+                if (!r.ok) throw new Error('countries.geojson: ' + r.status);
+                return r.json();
+            });
+            // Antarctica is left off the flat map to save room. On a globe a
+            // missing continent is just a hole, so it is drawn, uncoloured.
+            const features = world.features.filter(f =>
+                f.properties.name === 'Antarctica' || getCodeForFeature(f));
+            const codeOf = f => f.properties.name === 'Antarctica' ? null : getCodeForFeature(f);
+            features.forEach(f => { const c = codeOf(f); if (c) state.countryNameLookup[c] = f.properties.name; });
+
+            let picked = null;
+            const label = $('label');
+            function placeLabel() {
+                const at = picked && globe && globe.anchor(picked);
+                label.hidden = !at;
+                if (at) label.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -50%)`;
+            }
+            function pick(code) {
+                picked = code;
+                if (code) {
+                    const own = state.collectionData[code];
+                    label.textContent = nameOf(code);
+                    const n = document.createElement('small');
+                    n.textContent = own ? own.count + (own.count === 1 ? ' item' : ' items') : 'None yet';
+                    label.appendChild(n);
+                }
+                placeLabel();
+            }
+
+            let frames = [], builtMs = 0, statTimer = 0;
+            function showStats() {
+                const fps = frames.length > 5
+                    ? ` · turning at ${Math.round(1000 * frames.length / frames.reduce((a, b) => a + b, 0))} frames a second` : '';
+                $('stats').textContent = `Built in ${Math.round(builtMs)} ms${fps}`;
+            }
+
+            let globe = null;
+            const began = performance.now();
+            $('message').remove();
+            globe = createGlobe($('globe'), {
+                features, codeOf, west: LON_MIN,
+                styleOf: code => code ? styleFor(passesFilters(code, nameOf(code)), isOwned(code)) : styleFor(false, false),
+                colors: { ocean: MAP_BG_COLOR, border: BORDER_COLOR, grid: FRAME_COLOR },
+                onPick: pick,
+                onMove: placeLabel,
+                onFrame: ms => {
+                    frames.push(ms);
+                    if (frames.length > 60) frames.shift();
+                    clearTimeout(statTimer);
+                    statTimer = setTimeout(showStats, 250);
+                },
+            });
+            builtMs = performance.now() - began;
+            showStats();
+            window.globe = globe; // for trying things from the console
+
+            function renderMode() {
+                const m = MODES.find(x => x.key === state.colorMode);
+                $('mode-label').textContent = m.label;
+                $('dot').style.background = m.dot;
+            }
+            $('mode').onclick = () => {
+                state.colorMode = MODES[(MODES.findIndex(m => m.key === state.colorMode) + 1) % 3].key;
+                renderMode();
+                globe.repaint();
+            };
+            renderMode();
+
+            let typing = 0;
+            const search = $('search');
+            const matches = () => {
+                const q = search.value.trim().toLowerCase();
+                if (!q) return [];
+                const all = Object.keys(state.countryNameLookup).filter(c => matchesQuery(c, nameOf(c), q));
+                const rank = c => (c.toLowerCase() === q || nameOf(c).toLowerCase() === q) ? 0
+                    : nameOf(c).toLowerCase().startsWith(q) ? 1 : 2;
+                return all.sort((a, b) => rank(a) - rank(b));
+            };
+            const goTo = code => { pick(code); globe.flyToCountry(code); };
+            search.oninput = () => {
+                clearTimeout(typing);
+                typing = setTimeout(() => {
+                    state.searchQuery = search.value;
+                    globe.repaint();
+                    const m = matches();
+                    if (m.length === 1) goTo(m[0]);
+                }, 180);
+            };
+            search.onkeydown = e => { if (e.key === 'Enter') { const m = matches(); if (m.length) goTo(m[0]); } };
+
+            $('reset').onclick = () => {
+                clearTimeout(typing);
+                search.value = ''; state.searchQuery = ''; state.colorMode = 'both';
+                renderMode(); pick(null); globe.repaint(); globe.reset();
+            };
+        }
+
+        start().catch(err => {
+            console.error(err);
+            const box = $('message') || $('globe').appendChild(Object.assign(document.createElement('div'), { id: 'message' }));
+            box.textContent = 'The globe could not be shown: ' + err.message;
+        });
+    </script>
+</body>
+</html>
