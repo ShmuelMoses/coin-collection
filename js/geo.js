@@ -124,6 +124,40 @@ export function project(lon, lat) {
     return [x * PROJ_SCALE, y * PROJ_SCALE];
 }
 
+// The way back: [x, y] in projected units -> { lon, lat }, or null off the edge
+// of the world. No closed form exists; five Newton steps are exact to a double.
+export function unproject(x, y) {
+    const py = y / PROJ_SCALE;
+    let th = py / EE_A1, slope = 1;
+    for (let i = 0; i < 6; i++) {
+        const t2 = th * th, t6 = t2 * t2 * t2;
+        slope = EE_A1 + 3 * EE_A2 * t2 + t6 * (7 * EE_A3 + 9 * EE_A4 * t2);
+        th -= (th * (EE_A1 + EE_A2 * t2 + t6 * (EE_A3 + EE_A4 * t2)) - py) / slope;
+    }
+    const sin = Math.sin(th) / EE_M;
+    if (Math.abs(sin) > 1) return null;
+    const lam = EE_M * (x / PROJ_SCALE) * slope / Math.cos(th);
+    if (Math.abs(lam) > Math.PI) return null;
+    return { lon: CENTRAL_MERIDIAN + lam * 180 / Math.PI, lat: Math.asin(sin) * 180 / Math.PI };
+}
+
+// The same step in GLSL, for the shader that draws the flat map: plane units in,
+// (longitude from the central meridian, latitude) out, in radians. A latitude
+// past the pole comes back as 9.
+export const UNPROJECT_GLSL = `
+vec2 unproject(vec2 p) {
+    p /= ${PROJ_SCALE.toFixed(7)};
+    float th = p.y / ${EE_A1.toFixed(6)}, slope = 1.;
+    for (int i = 0; i < 5; i++) {
+        float t2 = th * th, t6 = t2 * t2 * t2;
+        slope = ${EE_A1.toFixed(6)} + 3. * (${EE_A2.toFixed(6)}) * t2 + t6 * (7. * ${EE_A3.toFixed(6)} + 9. * ${EE_A4.toFixed(6)} * t2);
+        th -= (th * (${EE_A1.toFixed(6)} + (${EE_A2.toFixed(6)}) * t2 + t6 * (${EE_A3.toFixed(6)} + ${EE_A4.toFixed(6)} * t2)) - p.y) / slope;
+    }
+    float s = sin(th) / ${EE_M.toFixed(8)};
+    float lat = abs(s) > 1. ? 9. : asin(s);
+    return vec2(${EE_M.toFixed(8)} * p.x * slope / max(cos(th), 1e-4), lat);
+}`;
+
 // The half-width of the world at one latitude. Equal Earth is a lens, not a
 // rectangle: this is what the parallels are drawn across, and what leaves the
 // corners of the frame empty.
@@ -155,7 +189,8 @@ export async function getProjectedFeatures() {
 // Latitudes the map is drawn between. Equal Earth compresses the high
 // latitudes on its own, so this is now only about not leaving a band of empty
 // ocean at the bottom where Antarctica would have been.
-export const FRAME_LAT_MIN = -58, FRAME_LAT_MAX = 84;
+export const FRAME_LAT_MIN = -58;
+export const FRAME_LAT_MAX = 84;
 
 // A rectangle around the whole lens, with a little air. The world touches the
 // left and right bands only at the equator; above and below that the corners

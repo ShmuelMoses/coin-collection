@@ -261,9 +261,12 @@
            document-wide via the viewport meta, which used to also block
            pinch-zooming a photo. */
         #map { height: 100%; width: 100%; background: var(--map-bg); touch-action: none; }
-        /* The globe lies over the flat map, which stays laid out behind it. */
+        /* The globe and the flat map, both drawn by js/globe.js. #map is the
+           Leaflet one, used only where that cannot run. */
         #globe-view { position: absolute; inset: 0; overflow: hidden; background: var(--bg-solid); }
         .globe-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+        .globe-compass { position: absolute; top: 0; left: 0; width: 220px; height: 220px; color: var(--text); }
+        .globe-compass svg { display: block; opacity: 1; }
         .globe-label { position: absolute; top: 0; left: 0; white-space: nowrap; }
         /* Keyboard focus was previously invisible everywhere. */
         :focus-visible { outline: 2px solid var(--accent-owned); outline-offset: 2px; }
@@ -283,8 +286,15 @@
         .leaflet-control-zoom { display: none !important; }
         #list-view {
             display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%;
-            overflow-y: auto; padding: 20px; background: var(--bg-translucent); z-index: 400;
+            overflow-y: auto; padding: 20px; background: var(--bg-solid); z-index: 400;
         }
+        /* Fades over the map. Where display cannot be animated it just appears. */
+        #list-view {
+            opacity: 0; transition: opacity 0.28s ease, display 0.28s allow-discrete;
+        }
+        #list-view.shown { opacity: 1; }
+        @starting-style { #list-view.shown { opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { #list-view { transition: none; } }
         /* No left padding needed any more: the controls are a top bar, so
            nothing overlaps the list. */
         #list-stats {

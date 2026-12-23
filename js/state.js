@@ -28,7 +28,7 @@ export const state = {
     // for the colouring, and at world zoom the small countries are too small
     // to show a picture.
     noteFills: false,
-    currentView: 'map',     // 'map' | 'globe' | 'list'
+    currentView: 'map',     // 'map' | 'globe' | 'list'; opens on the globe where there is one
     searchQuery: '',
     // Countries whose name label is pinned on because they were clicked.
     clickedLabelCodes: new Set(),

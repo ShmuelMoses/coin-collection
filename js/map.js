@@ -6,7 +6,7 @@ import {
 } from './config.js';
 import { state, passesFilters, matchesQuery, isOwned } from './state.js';
 import {
-    getProjectedFeatures, getCodeForFeature,
+    getProjectedFeatures, getGeoFeatures, getCodeForFeature,
     buildMapFrame, FRAME_BOUNDS, COMPASS_BOUNDS
 } from './geo.js';
 import { canonicalCode, filterEntry } from './countries.js';
@@ -19,7 +19,7 @@ import { mapFillThumbUrl, releaseMapFillUrls, fetchFullImageBlob } from './cache
 // lat/lng box rather than a fixed-pixel marker, so it scales with the map
 // instead of staying a constant screen size - it should look printed on the
 // map, the way a real antique map's compass rose is.
-const COMPASS_ROSE_SVG = `<svg class="compass-rose-overlay" viewBox="-10 -10 220 220" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+export const COMPASS_ROSE_SVG = `<svg class="compass-rose-overlay" viewBox="-10 -10 220 220" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
             <circle cx="100" cy="100" r="101" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.5"/>
             <circle cx="100" cy="100" r="80" fill="none" stroke="currentColor" stroke-width="0.7" opacity="0.35"/>
             <g stroke="currentColor" stroke-width="1" opacity="0.5">
@@ -169,9 +169,7 @@ export function isPainted(code, name) {
 }
 
 export function applyFilters(opts) {
-    // Behind the globe the flat map takes its colours at once: a fade nobody
-    // can see would only slow the globe down.
-    const animate = !!(opts && opts.animate) && state.currentView !== 'globe';
+    const animate = !!(opts && opts.animate);
     const durationMs = (opts && opts.durationMs) || REVEAL_MS;
     const matched = [];
     const changes = [];
@@ -841,11 +839,8 @@ function isShownItem(code, imageId) {
 // Rebuilt rather than patched: the set is small, and the alternative is
 // tracking which country changed for which of half a dozen reasons.
 export function refreshNoteFills() {
-    if (!leafletMap) return;
-    // The globe is covering the map and draws the photos itself; the flat map
-    // catches up when it is shown again (see renderViewToggle in app.js).
-    if (state.currentView === 'globe' && state.noteFills) return;
     if (!state.noteFills) { clearFills(); return; }
+    if (!leafletMap) return;
     ensureFillLayer();
 
     const wanted = new Map();
@@ -876,12 +871,27 @@ export function refreshNoteFills() {
 }
 
 // ---------- construction ----------
-export async function initMap() {
+// `namesOnly`: globe.js is drawing both the globe and the flat map, so no
+// Leaflet map is built at all - only the list of countries that everything else
+// (the list, the search, the info panel) is written against, with no layers
+// under any of them. Every function above copes with that by finding nothing to
+// do. The Leaflet map remains for a device without WebGL2.
+export async function initMap(opts) {
     state.countryLayers = {};
     state.countryNameLookup = {};
     state.labelShownCodes = new Set();
     state.shownCodes = new Set();
     state.ownedCodes = new Set();
+
+    if (opts && opts.namesOnly) {
+        (await getGeoFeatures()).forEach(f => {
+            const code = canonicalCode(getCodeForFeature(f));
+            state.countryLayers[code] = [];
+            state.countryNameLookup[code] = f.properties['name'];
+        });
+        applyFilters();
+        return;
+    }
 
     leafletMap = L.map('map', {
         preferCanvas: true,

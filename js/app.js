@@ -737,14 +737,13 @@ async function showCollectionView(col, countries, opts) {
     document.getElementById('collection-view').style.display = 'flex';
     document.getElementById('cv-title').textContent = col.name;
 
-    // Opens the way it was last looked at on this device.
-    if (!inPlace && readGlobeChoice() && globeSupported()) state.currentView = 'globe';
+    if (!inPlace && drawsGlobe()) state.currentView = 'globe';
     renderViewToggle();
     renderItemTypeButton();
     renderPhotoMapButton();
     updateConnectionUi();
-    await initMap();
-    await openGlobe();
+    await initMap({ namesOnly: drawsGlobe() });
+    await openGlobe(true);
     // Which folders produced nothing. Only answerable once the map is built,
     // because "on the map" means "has a polygon in countryLayers".
     state.unmappedFolders = findUnmappedFolders(
@@ -902,7 +901,7 @@ async function showFolderHelp() {
 // from the letter the user can actually see printed on the key.
 const SHORTCUTS = [
     { key: 'i', code: 'KeyI',  id: 'info-btn',        label: 'Collection info' },
-    { key: 'v', code: 'KeyV',  id: 'view-toggle-btn', label: 'Map / globe / list view' },
+    { key: 'v', code: 'KeyV',  id: 'view-toggle-btn', label: 'Globe / map / list view' },
     { key: 'c', code: 'KeyC',  id: 'color-mode-btn',  label: 'Colouring: have / none / both' },
     { key: 't', code: 'KeyT',  id: 'item-type-btn',   label: 'Type: banknotes / coins / both' },
     { key: 'p', code: 'KeyP',  id: 'photo-map-btn',   label: 'Map: colours / your photos' },
@@ -1026,67 +1025,58 @@ function resetView() {
     resetGlobe();
 }
 
-// ---------- map, globe, list ----------
-// One button goes round all three. A device that cannot draw the globe goes
-// round the other two and never hears about it.
+// ---------- globe, map, list ----------
+// One button goes round all three. globe.js draws the first two; a device that
+// cannot run it gets the Leaflet map, and never hears about a globe.
 let globeFailed = false;
+const drawsGlobe = () => globeSupported() && !globeFailed;
 const VIEWS = {
-    map: { icon: MAP_ICON_SVG, tip: 'Switch to Map view' },
     globe: { icon: GLOBE_ICON_SVG, tip: 'Switch to Globe view' },
+    map: { icon: MAP_ICON_SVG, tip: 'Switch to Map view' },
     list: { icon: LIST_ICON_SVG, tip: 'Switch to List view' },
 };
 function nextView() {
-    if (state.currentView === 'map') return globeSupported() && !globeFailed ? 'globe' : 'list';
-    return state.currentView === 'globe' ? 'list' : 'map';
+    if (state.currentView === 'globe') return 'map';
+    if (state.currentView === 'map') return 'list';
+    return drawsGlobe() ? 'globe' : 'map';
 }
 
-// Storage can be blocked, and then the choice is simply not remembered.
-const GLOBE_CHOICE_KEY = 'collections-globe';
-function readGlobeChoice() {
-    try { return !globeFailed && localStorage.getItem(GLOBE_CHOICE_KEY) === '1'; } catch (err) { return false; }
-}
-function rememberGlobeChoice() {
-    if (state.currentView === 'list') return;   // the list says nothing about which map
-    try { localStorage.setItem(GLOBE_CHOICE_KEY, state.currentView === 'globe' ? '1' : '0'); } catch (err) { /* fine */ }
-}
-
-async function openGlobe() {
-    if (state.currentView !== 'globe') return;
+async function openGlobe(instant) {
+    if (!drawsGlobe() || state.currentView === 'list') return;
     try {
-        await showGlobe();
+        await showGlobe(instant);
     } catch (err) {
         console.warn('The globe could not be drawn:', err);
         globeFailed = true;
         destroyGlobe();
         state.currentView = 'map';
-        rememberGlobeChoice();
         renderViewToggle();
-        alertDialog('This device could not draw the globe, so the flat map is shown instead.', 'Globe');
+        await initMap();
+        alertDialog('This device could not draw the globe, so only the flat map is shown.', 'Globe');
     }
 }
 
 function focusView(matched) {
-    if (state.currentView === 'globe') focusGlobeOn(matched);
+    if (drawsGlobe()) focusGlobeOn(matched);
     else focusOnMatches(matched);
 }
 
 function renderViewToggle() {
     const btn = document.getElementById('view-toggle-btn');
-    const showMap = state.currentView === 'map';
-    const showGlobeView = state.currentView === 'globe';
-    const mapEl = document.getElementById('map');
-    // Behind the globe the map keeps its place and is only made invisible:
-    // Leaflet measures itself, and a map with no size cannot be fitted.
-    mapEl.style.display = showMap || showGlobeView ? 'block' : 'none';
-    mapEl.style.visibility = showGlobeView ? 'hidden' : '';
-    document.getElementById('globe-view').style.display = showGlobeView ? 'block' : 'none';
-    document.getElementById('list-view').style.display = state.currentView === 'list' ? 'block' : 'none';
+    const listView = document.getElementById('list-view');
+    const showList = state.currentView === 'list';
+    const drawn = drawsGlobe();
+    document.getElementById('map').style.display = !drawn && !showList ? 'block' : 'none';
+    // Left in place under the list, which fades in and out over it.
+    document.getElementById('globe-view').style.display = drawn ? 'block' : 'none';
+    listView.style.display = showList ? 'block' : 'none';
+    listView.classList.toggle('shown', showList);
     // The icon shows where the button will take you NEXT, not the mode you are
     // already in.
     const next = VIEWS[nextView()];
     btn.innerHTML = next.icon;
     setTip(btn, next.tip);
-    if (showMap) { invalidateMapSize(); refreshNoteFills(); }
+    if (!drawn && !showList) { invalidateMapSize(); refreshNoteFills(); }
 }
 
 const COLOR_MODES = [
@@ -1108,10 +1098,10 @@ function initControls() {
     const searchGhost = document.getElementById('search-ghost');
 
     document.getElementById('view-toggle-btn').onclick = () => {
+        const fromList = state.currentView === 'list';
         state.currentView = nextView();
-        rememberGlobeChoice();
         renderViewToggle();
-        openGlobe();
+        openGlobe(fromList);
     };
 
     document.getElementById('back-btn').onclick = () => goBackToCollections(false);
